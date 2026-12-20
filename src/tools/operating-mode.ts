@@ -182,6 +182,10 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",
+  // Board ops (python/commands/board_ops_handlers.py): only board_inventory is
+  // read-only; ripup_net, resize_net_traces, remove_zone and route_polyline
+  // edit the saved .kicad_pcb file.
+  "board_inventory",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */
