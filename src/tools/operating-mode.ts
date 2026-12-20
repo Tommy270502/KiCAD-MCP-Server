@@ -179,6 +179,11 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "get_project_profile",
   "design_context",
   "list_buses",
+  // Safety policy/session controls (python/commands/safety_handlers.py): read-only.
+  // set_safety_policy (sidecar write) and undo_last_mutation (restores files) stay write-only.
+  "get_safety_policy",
+  "list_snapshots",
+  "get_session_controls",
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",

@@ -466,6 +466,18 @@ export const toolCategories: ToolCategory[] = [
       "Fabrication/assembly output packaging, package verification and assembly drawings: fab bundle export with manifest hashes and zip, read-only package verdict (PASS/REVIEW/FAIL/INCOMPLETE), and per-side assembly drawings",
     tools: ["export_fab_bundle", "verify_fab_package", "export_assembly_drawings"],
   },
+  {
+    name: "safety",
+    description:
+      "Project safety policy, snapshots and session controls: read/write the .kicad-mcp/safety.json sidecar (autoSnapshot, blockWritesWhileLocked), list snapshots, undo the last mutation, and report effective operating-mode/toolbox/session environment",
+    tools: [
+      "get_safety_policy",
+      "set_safety_policy",
+      "list_snapshots",
+      "undo_last_mutation",
+      "get_session_controls",
+    ],
+  },
 ];
 
 /**
