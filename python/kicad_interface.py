@@ -43,6 +43,8 @@ import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
+from commands.safety_handlers import SafetyHandlersMixin
+from commands import safety as safety_logic
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -473,7 +475,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin, SafetyHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -614,6 +616,12 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "set_project_profile": self._handle_set_project_profile,
             "apply_pattern": self._handle_apply_pattern,
             "design_context": self._handle_design_context,
+            # Safety policy / snapshots / session controls (python/commands/safety_handlers.py)
+            "get_safety_policy": self._handle_get_safety_policy,
+            "set_safety_policy": self._handle_set_safety_policy,
+            "list_snapshots": self._handle_list_snapshots,
+            "undo_last_mutation": self._handle_undo_last_mutation,
+            "get_session_controls": self._handle_get_session_controls,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1248,43 +1256,40 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
-            # Opt-in safety net (KICAD_MCP_AUTO_SNAPSHOT=1): checkpoint the
-            # project before any mutating command. Never blocks the command;
-            # a failed snapshot is logged and the command proceeds.
-            if (
-                os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1"
-                and command
-                not in (
-                    "diff_snapshots",
-                    "restore_snapshot",
-                    "snapshot_project",
-                    "list_patterns",
-                    "get_pattern",
-                    "check_ltspice",
-                    "parse_ltspice_raw",
-                )
-                and not command.startswith(
-                    (
-                        "get_",
-                        "list_",
-                        "search_",
-                        "check_",
-                        "validate_",
-                        "audit_",
-                        "score_",
-                        "plan_",
-                        "measure_",
-                        "estimate_",
-                        "calculate_",
-                        "parse_",
-                        "is_",
-                        "find_",
-                        "check_",
-                    )
-                )
+            # Project safety policy (.kicad-mcp/safety.json) + opt-in
+            # KICAD_MCP_AUTO_SNAPSHOT=1: checkpoint before mutating commands and
+            # optionally refuse writes while KiCad lock files are present. A
+            # failed snapshot is logged and never blocks the command.
+            project_dir = safety_logic.resolve_project_dir(
+                params, getattr(self, "board", None)
+            )
+            policy = safety_logic.load_policy(project_dir)
+            mutating_commands = (
+                self._SCHEMATIC_MUTATING_COMMANDS
+                | self._BOARD_MUTATING_COMMANDS
+                | self._BOARD_EDITS_WITHOUT_IPC
+            )
+            if safety_logic.is_mutating_command(command, mutating_commands):
+                refusal = safety_logic.locked_refusal(command, project_dir, policy)
+                if refusal:
+                    return refusal
+            if safety_logic.should_auto_snapshot(
+                command,
+                policy,
+                os.environ.get("KICAD_MCP_AUTO_SNAPSHOT"),
+                mutating_commands=mutating_commands,
             ):
                 try:
-                    self._handle_snapshot_project({"label": f"auto_before_{command}"})
+                    snapshot_params: Dict[str, Any] = {"label": f"auto_before_{command}"}
+                    if project_dir is not None:
+                        snapshot_params["projectPath"] = str(project_dir)
+                    snap_result = self._handle_snapshot_project(snapshot_params)
+                    if isinstance(snap_result, dict) and not snap_result.get("success"):
+                        logger.warning(
+                            "Auto-snapshot before %s failed: %s",
+                            command,
+                            snap_result.get("message"),
+                        )
                 except Exception:  # noqa: BLE001 - safety net must never block work
                     logger.warning("Auto-snapshot before %s failed", command, exc_info=True)
 

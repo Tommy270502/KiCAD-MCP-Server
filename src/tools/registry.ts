@@ -424,6 +424,18 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "safety",
+    description:
+      "Project safety policy, snapshots and session controls: read/write the .kicad-mcp/safety.json sidecar (autoSnapshot, blockWritesWhileLocked), list snapshots, undo the last mutation, and report effective operating-mode/toolbox/session environment",
+    tools: [
+      "get_safety_policy",
+      "set_safety_policy",
+      "list_snapshots",
+      "undo_last_mutation",
+      "get_session_controls",
+    ],
+  },
 ];
 
 /**
