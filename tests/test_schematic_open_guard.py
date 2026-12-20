@@ -353,6 +353,7 @@ _NOT_SCHEMATIC_WRITERS = {
     "set_symbol_pin_type": "writes a .kicad_sym library",
     "generate_panel_pcb": "writes a new .kicad_pcb from the board file; no schematic",
     "restore_snapshot": "copies project files from a snapshot; no schematic edit",
+    "set_project_profile": "writes only the .kicad-mcp/profile.json sidecar; no design file",
     "run_ltspice_headless": "runs LTspice on a circuit file; no schematic",
     **dict.fromkeys(
         [

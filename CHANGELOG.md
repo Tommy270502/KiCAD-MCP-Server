@@ -52,6 +52,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   silkscreen footprint with a specified width in millimetres. It preserves
   holes and excludes the logo from the BOM and position files (#230).
 
+- **Delegation batch (6 more tools, 33 total in `quality`).** `preflight`
+  reports environment/project readiness (pcbnew, kicad-cli, lock files,
+  footprint dir, JLCPCB DB, LTspice) as ok/degraded/blocked before an agent
+  session. `get_project_profile` / `set_project_profile` manage a
+  `.kicad-mcp/profile.json` sidecar (power/ground nets, placement and
+  decoupling thresholds) that tools read as defaults.
+  `apply_pattern` closes the pattern loop: snapshot, place via
+  `batch_add_and_connect`, verify with ERC, restore the snapshot on failure,
+  and refuse while KiCad lock files are present. `design_context` returns
+  board/schematic summaries, profile, and DRC/ERC counts in one read-only
+  call. All new tools are classified in the IPC/schematic guards and
+  operating-mode read-only set.
 - **Quality / manufacturing-safety toolbox (27 tools, `quality` category).**
   File-based (S-expr) analysis, read-only except `restore_snapshot` and
   `generate_panel_pcb`: `diff_snapshots`, `restore_snapshot`,

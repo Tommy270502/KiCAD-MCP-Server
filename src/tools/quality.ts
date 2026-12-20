@@ -291,4 +291,64 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     { rawPath: z.string() },
     async (args) => respond(await call("parse_ltspice_raw", args)),
   );
+
+  server.tool(
+    "preflight",
+    "Environment and project readiness check for autonomous work. Read-only. Required: pcbnew import, " +
+      "kicad-cli, no KiCad lock files in the project dir. Optional: footprint dir, JLCPCB DB, LTspice, " +
+      "auto-snapshot. Verdict ok/degraded/blocked — stop if blocked.",
+    {
+      projectPath: z.string().optional(),
+      boardPath: z.string().optional(),
+      schematicPath: z.string().optional(),
+    },
+    async (args) => respond(await call("preflight", args)),
+  );
+
+  server.tool(
+    "get_project_profile",
+    "Read the project delegation profile (.kicad-mcp/profile.json) over built-in defaults: powerNet, " +
+      "groundNet, placementPassScore, decouplingMaxMm. Read-only.",
+    { projectPath: z.string() },
+    async (args) => respond(await call("get_project_profile", args)),
+  );
+
+  server.tool(
+    "set_project_profile",
+    "Merge an update into .kicad-mcp/profile.json (sidecar only; never touches design files). " +
+      "Keys: powerNet, groundNet, placementPassScore, decouplingMaxMm.",
+    { projectPath: z.string(), update: z.record(z.unknown()) },
+    async (args) => respond(await call("set_project_profile", args)),
+  );
+
+  server.tool(
+    "apply_pattern",
+    "Apply a circuit pattern with a safety loop: snapshot, place via batch_add_and_connect, verify with " +
+      "ERC, and restore the snapshot if ERC reports errors. Refuses when KiCad lock files are present. " +
+      "Power/ground nets default from the project profile.",
+    {
+      schematicPath: z.string(),
+      pattern: z.string(),
+      originX: z.number().optional().describe("Default 0"),
+      originY: z.number().optional().describe("Default 0"),
+      spacingMm: z.number().positive().optional().describe("Default 10"),
+      powerNet: z.string().optional().describe("Default from project profile, else '+3V3'"),
+      groundNet: z.string().optional().describe("Default from project profile, else 'GND'"),
+      verifyWithErc: z.boolean().optional().describe("Default true"),
+      restoreOnFailure: z.boolean().optional().describe("Default true"),
+    },
+    async (args) => respond(await call("apply_pattern", args)),
+  );
+
+  server.tool(
+    "design_context",
+    "One-call orientation bundle: board and schematic summaries, project profile, and DRC/ERC counts. " +
+      "Read-only; sections that cannot run are reported as not-run, never guessed.",
+    {
+      boardPath: z.string().optional(),
+      schematicPath: z.string().optional(),
+      runCliChecks: z.boolean().optional().describe("Default true"),
+    },
+    async (args) => respond(await call("design_context", args)),
+  );
 }

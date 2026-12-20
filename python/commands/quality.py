@@ -1836,6 +1836,148 @@ def plan_pattern_instantiation(
     }
 
 
+def apply_pattern_params(plan: Dict[str, Any], schematic_path: str) -> Dict[str, Any]:
+    """Convert a ``plan_pattern_instantiation`` result into batch_add_and_connect params."""
+    return {
+        "schematicPath": schematic_path,
+        "components": plan["components"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Project profile (delegation defaults, stored as a sidecar JSON)
+# ---------------------------------------------------------------------------
+
+PROFILE_DEFAULTS: Dict[str, Any] = {
+    "powerNet": "+3V3",
+    "groundNet": "GND",
+    "placementPassScore": 80,
+    "decouplingMaxMm": 5.0,
+}
+
+
+def profile_path(project_dir: Path) -> Path:
+    return Path(project_dir) / ".kicad-mcp" / "profile.json"
+
+
+def load_project_profile(project_dir: Path) -> Dict[str, Any]:
+    """Load ``.kicad-mcp/profile.json`` over defaults; never raises on bad files.
+
+    A malformed profile degrades to defaults with ``profile_error`` set, so an
+    agent can still work and report the problem instead of failing hard.
+    """
+    profile: Dict[str, Any] = dict(PROFILE_DEFAULTS)
+    path = profile_path(project_dir)
+    if not path.is_file():
+        return {**profile, "source": None, "profile_error": None}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        return {**profile, "source": str(path), "profile_error": str(exc)}
+    if not isinstance(raw, dict):
+        return {**profile, "source": str(path), "profile_error": "profile is not a JSON object"}
+    for key in PROFILE_DEFAULTS:
+        if key in raw:
+            profile[key] = raw[key]
+    return {**profile, "source": str(path), "profile_error": None}
+
+
+def validate_profile_update(update: Dict[str, Any]) -> Optional[str]:
+    """Return an error string if ``update`` has bad types, else None."""
+    if not isinstance(update, dict):
+        return "update must be a JSON object"
+    for key, value in update.items():
+        if key in ("powerNet", "groundNet"):
+            if not isinstance(value, str) or not value:
+                return f"{key} must be a non-empty string"
+        elif key == "placementPassScore":
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not 0 <= value <= 100
+            ):
+                return "placementPassScore must be a number between 0 and 100"
+        elif key == "decouplingMaxMm":
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                return "decouplingMaxMm must be a positive number"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Preflight (pure: collected checks -> verdict)
+# ---------------------------------------------------------------------------
+
+
+def summarize_preflight(checks: Dict[str, Any]) -> Dict[str, Any]:
+    """Combine named checks into a delegation readiness verdict.
+
+    ``ok`` = every check passed; ``degraded`` = only optional checks failed
+    (work is possible, some tools unavailable); ``blocked`` = a required
+    check failed (mutations must not be attempted).
+    """
+    blocking: List[str] = []
+    degraded: List[str] = []
+    for name, check in checks.items():
+        if check.get("ok"):
+            continue
+        if check.get("required", True):
+            blocking.append(name)
+        else:
+            degraded.append(name)
+    verdict = "blocked" if blocking else ("degraded" if degraded else "ok")
+    return {
+        "success": True,
+        "verdict": verdict,
+        "checks": checks,
+        "blocking": blocking,
+        "degraded": degraded,
+    }
+
+
+def find_lock_files(project_dir: Path) -> List[str]:
+    """KiCad lock files (``*.lck``) in a project dir — heuristic open-project signal."""
+    if not project_dir.is_dir():
+        return []
+    return sorted(str(p) for p in project_dir.glob("*.lck"))
+
+
+# ---------------------------------------------------------------------------
+# Design context (pure summaries for one-call orientation)
+# ---------------------------------------------------------------------------
+
+
+def summarize_board_context(board_path: Path) -> Dict[str, Any]:
+    board = parse_sexp(board_path)
+    fps = board_footprints(board)
+    outline = board_outline(board)
+    return {
+        "path": str(board_path),
+        "footprint_count": len(fps),
+        "references": sorted(fp["reference"] for fp in fps if fp.get("reference")),
+        "outline_found": outline.get("found", False),
+        "outline_bbox": outline.get("bbox"),
+        "zone_count": board_zone_count(board),
+        "track_count": len(board_tracks(board)),
+    }
+
+
+def summarize_schematic_context(schematic_path: Path) -> Dict[str, Any]:
+    sch = parse_sexp(schematic_path)
+    comps = schematic_components(sch)
+    by_value: Dict[str, int] = {}
+    for comp in comps:
+        by_value[comp.get("value") or "(no value)"] = (
+            by_value.get(comp.get("value") or "(no value)", 0) + 1
+        )
+    return {
+        "path": str(schematic_path),
+        "component_count": len(comps),
+        "references": sorted(c["reference"] for c in comps if c.get("reference")),
+        "components_by_value": dict(sorted(by_value.items(), key=lambda kv: -kv[1])[:10]),
+        "label_count": len(schematic_labels(sch)),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Composite review verdict (pure: section summaries -> verdict + issues)
 # ---------------------------------------------------------------------------

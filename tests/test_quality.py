@@ -794,3 +794,97 @@ def test_summarize_review_verdicts():
     low = {"placement": {"ran": True, "score": 70}}
     assert q.summarize_review(low, mode="review")["issues"][0]["severity"] == "warning"
     assert q.summarize_review(low, mode="fab")["issues"][0]["severity"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# Delegation batch: profile, preflight, apply-pattern params, context
+# ---------------------------------------------------------------------------
+
+
+def test_project_profile_defaults_override_and_bad_file(tmp_path):
+    assert q.load_project_profile(tmp_path) == {
+        **q.PROFILE_DEFAULTS,
+        "source": None,
+        "profile_error": None,
+    }
+    target = q.profile_path(tmp_path)
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        '{"powerNet": "+5V", "decouplingMaxMm": 3.0, "extra": "ignored"}', encoding="utf-8"
+    )
+    loaded = q.load_project_profile(tmp_path)
+    assert loaded["powerNet"] == "+5V" and loaded["decouplingMaxMm"] == 3.0
+    assert loaded["groundNet"] == "GND" and loaded["profile_error"] is None
+    target.write_text("{not json", encoding="utf-8")
+    loaded = q.load_project_profile(tmp_path)
+    assert loaded["powerNet"] == "+3V3" and loaded["profile_error"]
+
+
+def test_validate_profile_update():
+    assert q.validate_profile_update({"powerNet": "+12V"}) is None
+    assert q.validate_profile_update({"placementPassScore": 120})
+    assert q.validate_profile_update({"powerNet": ""})
+    assert q.validate_profile_update({"decouplingMaxMm": 0})
+    assert q.validate_profile_update({"unknown_key": 1}) is None
+
+
+def test_summarize_preflight_verdicts():
+    ok = {"pcbnew": {"ok": True, "required": True}, "jlcpcb_db": {"ok": True, "required": False}}
+    assert q.summarize_preflight(ok)["verdict"] == "ok"
+    degraded = {
+        "pcbnew": {"ok": True, "required": True},
+        "jlcpcb_db": {"ok": False, "required": False},
+    }
+    result = q.summarize_preflight(degraded)
+    assert result["verdict"] == "degraded" and result["degraded"] == ["jlcpcb_db"]
+    blocked = {
+        "pcbnew": {"ok": False, "required": True},
+        "jlcpcb_db": {"ok": False, "required": False},
+    }
+    result = q.summarize_preflight(blocked)
+    assert result["verdict"] == "blocked" and result["blocking"] == ["pcbnew"]
+
+
+def test_find_lock_files(tmp_path):
+    assert q.find_lock_files(tmp_path) == []
+    (tmp_path / "test.kicad_pro.lck").write_text("", encoding="utf-8")
+    assert len(q.find_lock_files(tmp_path)) == 1
+
+
+def test_apply_pattern_params():
+    plan = q.plan_pattern_instantiation("led_series", power_net="+5V", ground_net="GND")
+    params = q.apply_pattern_params(plan, "/tmp/x.kicad_sch")
+    assert params["schematicPath"] == "/tmp/x.kicad_sch"
+    assert params["components"] == plan["components"]
+    assert params["components"][1]["nets"]["1"] == "+5V"  # series resistor on the power rail
+    assert params["components"][0]["nets"]["2"] == "GND"  # LED cathode
+
+
+def test_summarize_board_and_schematic_context(tmp_path):
+    board = write_board(
+        tmp_path,
+        footprints=[
+            {"ref": "U1", "value": "MCU", "lib_id": "Package_DIP:DIP-8", "x": 10, "y": 10},
+            {"ref": "C1", "value": "100n", "lib_id": "Capacitor_SMD:C_0603", "x": 12, "y": 10},
+        ],
+        tracks=[((0, 0), (1, 0), 0.25, "F.Cu", "GND")],
+        zones=1,
+    )
+    ctx = q.summarize_board_context(board)
+    assert ctx["footprint_count"] == 2 and ctx["references"] == ["C1", "U1"]
+    assert ctx["outline_found"] is True and ctx["zone_count"] == 1 and ctx["track_count"] == 1
+    sch = tmp_path / "test.kicad_sch"
+    sch.write_text(
+        schematic_text(
+            [
+                ("U1", "MCU", "Package_DIP:DIP-8", "Device:MCU"),
+                ("C1", "100n", "Capacitor_SMD:C_0603", "Device:C"),
+                ("C2", "100n", "Capacitor_SMD:C_0603", "Device:C"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    sctx = q.summarize_schematic_context(sch)
+    assert sctx["component_count"] == 3
+    assert sctx["components_by_value"]["100n"] == 2

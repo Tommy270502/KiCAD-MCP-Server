@@ -143,6 +143,32 @@ def _run_erc_report(schematic_path: Path) -> Dict[str, Any]:
             )
 
 
+def _erc_error_count(report: Dict[str, Any]) -> int:
+    return sum(
+        1
+        for sheet in report.get("sheets", [])
+        for v in sheet.get("violations", [])
+        if str(v.get("severity", "error")).lower() == "error"
+    )
+
+
+def _drc_counts(board_path: Path) -> Dict[str, Any]:
+    run = _run_drc_report(board_path)
+    if not run.get("success"):
+        return {"ran": False, "error": run.get("message")}
+    counts = {"errors": 0, "warnings": 0}
+    for v in run["report"].get("violations", []):
+        counts["errors" if str(v.get("severity", "error")).lower() == "error" else "warnings"] += 1
+    return {"ran": True, "counts": counts}
+
+
+def _erc_counts(schematic_path: Path) -> Dict[str, Any]:
+    run = _run_erc_report(schematic_path)
+    if not run.get("success"):
+        return {"ran": False, "error": run.get("message")}
+    return {"ran": True, "error_count": _erc_error_count(run["report"])}
+
+
 def _ltspice_executable() -> Optional[str]:
     candidates = []
     if os.environ.get("LTSPICE_PATH"):
@@ -705,6 +731,246 @@ class QualityHandlersMixin:
             )
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
+
+    # -- delegation: preflight, project profile, apply, context -------------
+
+    def _handle_preflight(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Environment + project readiness for autonomous work. Read-only.
+
+        Required checks (failure blocks mutations): Python/pcbnew import,
+        kicad-cli present, no KiCad lock files in the project dir. Optional:
+        footprint dir, JLCPCB database, LTspice. An agent should call this
+        before a delegation session and stop if the verdict is ``blocked``.
+        """
+        try:
+            checks: Dict[str, Any] = {}
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-c", "import pcbnew; print(pcbnew.Version())"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
+                )
+                checks["pcbnew"] = {
+                    "ok": proc.returncode == 0,
+                    "required": True,
+                    "detail": (proc.stdout or proc.stderr).strip()[-200:],
+                }
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                checks["pcbnew"] = {"ok": False, "required": True, "detail": str(exc)}
+            cli = _run_cli(["--version"], timeout=30)
+            checks["kicad_cli"] = {
+                "ok": bool(cli.get("success")),
+                "required": True,
+                "detail": (cli.get("stdout") or cli.get("stderr") or "").strip()[-200:],
+            }
+            fp_dir = os.environ.get("KICAD10_FOOTPRINT_DIR") or str(
+                Path.home() / ".local/opt/AppDir/share/kicad/footprints"
+            )
+            checks["footprint_dir"] = {
+                "ok": Path(fp_dir).is_dir(),
+                "required": False,
+                "detail": fp_dir,
+            }
+            checks["auto_snapshot"] = {
+                "ok": os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1",
+                "required": False,
+                "detail": "KICAD_MCP_AUTO_SNAPSHOT=1 enables pre-mutation checkpoints",
+            }
+            parts = getattr(self, "jlcpcb_parts", None)
+            jlc_ok = parts is not None and getattr(parts, "conn", None) is not None
+            checks["jlcpcb_db"] = {
+                "ok": jlc_ok,
+                "required": False,
+                "detail": "JLCPCB database loaded" if jlc_ok else "database not loaded",
+            }
+            ltspice_ok = _ltspice_executable() is not None
+            checks["ltspice"] = {
+                "ok": ltspice_ok,
+                "required": False,
+                "detail": "LTspice executable found" if ltspice_ok else "LTspice not found",
+            }
+            project_path = (
+                params.get("projectPath") or params.get("boardPath") or params.get("schematicPath")
+            )
+            if project_path:
+                directory = Path(project_path)
+                if not directory.is_dir():
+                    directory = directory.parent
+                locks = q.find_lock_files(directory)
+                checks["no_lock_files"] = {
+                    "ok": not locks,
+                    "required": True,
+                    "detail": locks or "no *.lck files",
+                    "project_dir": str(directory),
+                }
+            return q.summarize_preflight(checks)
+        except Exception as exc:  # noqa: BLE001
+            return _fail(str(exc))
+
+    def _handle_get_project_profile(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return q.load_project_profile(Path(params["projectPath"]))
+        except Exception as exc:  # noqa: BLE001
+            return _fail(str(exc))
+
+    def _handle_set_project_profile(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge ``update`` into .kicad-mcp/profile.json (sidecar only, never design files)."""
+        try:
+            project = Path(params["projectPath"])
+            if not project.is_dir():
+                return _fail(f"Project directory not found: {project}")
+            update = params.get("update")
+            error = q.validate_profile_update(update or {})
+            if error:
+                return _fail(error)
+            current = q.load_project_profile(project)
+            merged = {k: v for k, v in current.items() if k not in ("source", "profile_error")}
+            merged.update(update or {})
+            target = q.profile_path(project)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(merged, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
+            return {"success": True, "profile": merged, "path": str(target)}
+        except Exception as exc:  # noqa: BLE001
+            return _fail(str(exc))
+
+    def _handle_apply_pattern(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply a pattern with a safety loop: snapshot -> place -> ERC -> restore on failure.
+
+        Refuses when KiCad lock files are present (open project). Power/ground
+        nets default from the project profile. ERC errors after applying
+        restore the pre-apply snapshot instead of leaving a broken schematic.
+        """
+        try:
+            schematic = Path(params["schematicPath"])
+            if not schematic.is_file():
+                return _fail(f"Schematic not found: {schematic}")
+            project_dir = schematic.parent
+            locks = q.find_lock_files(project_dir)
+            if locks:
+                return _fail(f"KiCad lock files present, refusing to edit an open project: {locks}")
+            profile = q.load_project_profile(project_dir)
+            plan = q.plan_pattern_instantiation(
+                str(params["pattern"]),
+                float(params.get("originX", 0.0)),
+                float(params.get("originY", 0.0)),
+                float(params.get("spacingMm", 10.0)),
+                str(params.get("powerNet", profile["powerNet"])),
+                str(params.get("groundNet", profile["groundNet"])),
+            )
+            if not plan.get("success"):
+                return plan
+            restore_on_failure = bool(params.get("restoreOnFailure", True))
+            snapshot = None
+            if restore_on_failure:
+                snap = self._handle_snapshot_project(
+                    {"projectPath": str(project_dir), "label": f"apply_pattern_{plan['pattern']}"}
+                )
+                if not snap.get("success"):
+                    return _fail(
+                        f"Snapshot failed, aborting before mutation: {snap.get('message')}"
+                    )
+                snapshot = snap["snapshotPath"]
+            result = self.batch_commands.batch_add_and_connect(
+                q.apply_pattern_params(plan, str(schematic))
+            )
+            if result.get("added_count", 0) <= 0:
+                restored = None
+                if snapshot:
+                    restored = self._handle_restore_snapshot(
+                        {
+                            "snapshotPath": snapshot,
+                            "projectPath": str(project_dir),
+                            "preRestoreSnapshot": False,
+                        }
+                    )
+                return {
+                    **result,
+                    "success": False,
+                    "snapshot_path": snapshot,
+                    "restored": bool(restored and restored.get("success")),
+                    "message": f"Pattern {plan['pattern']} placed nothing; "
+                    f"restored={bool(restored and restored.get('success'))}",
+                }
+            verification: Dict[str, Any] = {}
+            if bool(params.get("verifyWithErc", True)):
+                erc = _run_erc_report(schematic)
+                if erc.get("success"):
+                    error_count = _erc_error_count(erc["report"])
+                    verification = {"erc_error_count": error_count}
+                    if error_count and restore_on_failure and snapshot:
+                        self._handle_restore_snapshot(
+                            {
+                                "snapshotPath": snapshot,
+                                "projectPath": str(project_dir),
+                                "preRestoreSnapshot": False,
+                            }
+                        )
+                        return {
+                            "success": False,
+                            "pattern": plan["pattern"],
+                            "verification": verification,
+                            "snapshot_path": snapshot,
+                            "restored": True,
+                            "message": f"ERC reported {error_count} error(s) after applying "
+                            f"{plan['pattern']}; schematic restored from snapshot.",
+                        }
+                else:
+                    verification = {"erc": "unavailable", "detail": erc.get("message")}
+            return {
+                **result,
+                "pattern": plan["pattern"],
+                "snapshot_path": snapshot,
+                "restored": False,
+                "verification": verification,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _fail(str(exc))
+
+    def _handle_design_context(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """One-call orientation: board/schematic summaries, profile, DRC/ERC counts.
+
+        Read-only. A section that cannot run is reported as not-run, never
+        guessed, so an agent knows what it does not know before editing.
+        """
+        board_path = params.get("boardPath")
+        schematic_path = params.get("schematicPath")
+        if not board_path and not schematic_path:
+            return _fail("boardPath and/or schematicPath is required")
+        run_cli = bool(params.get("runCliChecks", True))
+        result: Dict[str, Any] = {"success": True, "sections": {}}
+
+        def collect(name: str, fn) -> None:
+            try:
+                result["sections"][name] = fn()
+            except Exception as exc:  # noqa: BLE001
+                result["sections"][name] = {"ran": False, "error": str(exc)}
+
+        if board_path:
+            if Path(board_path).is_file():
+                collect("board", lambda: q.summarize_board_context(Path(board_path)))
+                if run_cli:
+                    collect("drc_counts", lambda: _drc_counts(Path(board_path)))
+            else:
+                result["sections"]["board"] = {
+                    "ran": False,
+                    "error": f"Board not found: {board_path}",
+                }
+        if schematic_path:
+            if Path(schematic_path).is_file():
+                collect("schematic", lambda: q.summarize_schematic_context(Path(schematic_path)))
+                if run_cli:
+                    collect("erc_counts", lambda: _erc_counts(Path(schematic_path)))
+            else:
+                result["sections"]["schematic"] = {
+                    "ran": False,
+                    "error": f"Schematic not found: {schematic_path}",
+                }
+        anchor = schematic_path or board_path
+        result["profile"] = q.load_project_profile(Path(anchor).parent)
+        return result
 
     # -- composite review ---------------------------------------------------------
     def _handle_design_review(self, params: Dict[str, Any]) -> Dict[str, Any]:

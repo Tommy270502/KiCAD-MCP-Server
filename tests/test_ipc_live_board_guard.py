@@ -339,6 +339,7 @@ _NOT_LIVE_BOARD_COMMANDS = {
             "snapshot_project",
             "get_project_info",
             "create_board_from_schematic",
+            "set_project_profile",
         ],
         "loads, saves, copies or creates the project; not an edit of the open board",
     ),

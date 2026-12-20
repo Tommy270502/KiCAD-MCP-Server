@@ -609,6 +609,11 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "summarize_copper_by_class": self._handle_summarize_copper_by_class,
             "audit_unrouted": self._handle_audit_unrouted,
             "plan_pattern_instantiation": self._handle_plan_pattern_instantiation,
+            "preflight": self._handle_preflight,
+            "get_project_profile": self._handle_get_project_profile,
+            "set_project_profile": self._handle_set_project_profile,
+            "apply_pattern": self._handle_apply_pattern,
+            "design_context": self._handle_design_context,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1246,12 +1251,38 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             # Opt-in safety net (KICAD_MCP_AUTO_SNAPSHOT=1): checkpoint the
             # project before any mutating command. Never blocks the command;
             # a failed snapshot is logged and the command proceeds.
-            if os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1" and command not in (
-                "diff_snapshots", "restore_snapshot", "snapshot_project",
-                "list_patterns", "get_pattern", "check_ltspice", "parse_ltspice_raw",
-            ) and not command.startswith(("get_", "list_", "search_", "check_", "validate_",
-                                          "audit_", "score_", "plan_", "measure_", "estimate_",
-                                          "calculate_", "parse_", "is_", "find_", "check_")):
+            if (
+                os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1"
+                and command
+                not in (
+                    "diff_snapshots",
+                    "restore_snapshot",
+                    "snapshot_project",
+                    "list_patterns",
+                    "get_pattern",
+                    "check_ltspice",
+                    "parse_ltspice_raw",
+                )
+                and not command.startswith(
+                    (
+                        "get_",
+                        "list_",
+                        "search_",
+                        "check_",
+                        "validate_",
+                        "audit_",
+                        "score_",
+                        "plan_",
+                        "measure_",
+                        "estimate_",
+                        "calculate_",
+                        "parse_",
+                        "is_",
+                        "find_",
+                        "check_",
+                    )
+                )
+            ):
                 try:
                     self._handle_snapshot_project({"label": f"auto_before_{command}"})
                 except Exception:  # noqa: BLE001 - safety net must never block work
@@ -1685,6 +1716,9 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "score_placement",
         "summarize_copper_by_class",
         "validate_for_manufacturing",
+        "design_context",
+        "get_project_profile",
+        "preflight",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
@@ -1754,6 +1788,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "batch_add_components",
         "batch_add_no_connects",
         "batch_connect",
+        "apply_pattern",
         "batch_edit_schematic_components",
         "batch_set_schematic_property_positions",
         "connect_passthrough",

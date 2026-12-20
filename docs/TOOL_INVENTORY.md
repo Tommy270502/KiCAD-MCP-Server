@@ -5,8 +5,8 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 291
-**Tools indexed for keyword discovery:** 291 in 22 categories
+**Tools registered on the server:** 296
+**Tools indexed for keyword discovery:** 296 in 22 categories
 **Last updated:** 2026-12-20
 
 ## How to read this document
@@ -526,7 +526,7 @@ _Source: `src/tools/gui-driver.ts`_
 
 ---
 
-## quality.ts (27 tools)
+## quality.ts (32 tools)
 
 _Source: `src/tools/quality.ts`_
 
@@ -559,6 +559,11 @@ _Source: `src/tools/quality.ts`_
 | `audit_unrouted`             | Nets on at least minPads pads (default 2) with no routed segment and no zone pour.                                                                    | `quality` |
 | `plan_pattern_instantiation` | Turn a circuit pattern into a concrete batch_add_and_connect plan: components with lib_id, value, footprint, grid position, and a pin->net map.       | `quality` |
 | `parse_ltspice_raw`          | Parse an LTspice binary .raw file: variables and per-vector first/last/min/max/samples summary.                                                       | `quality` |
+| `preflight`                  | Environment and project readiness check for autonomous work.                                                                                          | `quality` |
+| `get_project_profile`        | Read the project delegation profile (.kicad-mcp/profile.json) over built-in defaults: powerNet, groundNet, placementPassScore, decouplingMaxMm.       | `quality` |
+| `set_project_profile`        | Merge an update into .kicad-mcp/profile.json (sidecar only; never touches design files).                                                              | `quality` |
+| `apply_pattern`              | Apply a circuit pattern with a safety loop: snapshot, place via batch_add_and_connect, verify with ERC, and restore the snapshot if ERC reports...    | `quality` |
+| `design_context`             | One-call orientation bundle: board and schematic summaries, project profile, and DRC/ERC counts.                                                      | `quality` |
 
 ---
 
@@ -604,13 +609,13 @@ _Source: `src/tools/toolboxes.ts`_
 | `router.ts`              | Tool Discovery                         | 3       |
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
-| `quality.ts`             | quality.ts                             | 27      |
+| `quality.ts`             | quality.ts                             | 32      |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **291** |
+| **Total**                |                                        | **296** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 291 of the 291 registered tools.
+These are the categories `search_tools` searches. They cover 296 of the 296 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -629,13 +634,13 @@ These are the categories `search_tools` searches. They cover 291 of the 291 regi
 | `autoroute`                | 4             |
 | `variants`                 | 5             |
 | `validation`               | 2             |
-| `quality`                  | 27            |
+| `quality`                  | 32            |
 | `footprint`                | 6             |
 | `import`                   | 2             |
 | `jlcpcb`                   | 7             |
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **291**       |
+| **Indexed total**          | **296**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **291**       |
+| **Registered total**       | **296**       |
