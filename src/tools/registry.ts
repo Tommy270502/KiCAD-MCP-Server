@@ -357,6 +357,17 @@ export const toolCategories: ToolCategory[] = [
     ],
   },
   {
+    name: "verification",
+    description:
+      "Cross-file verification, fab-rule and current-capacity audits: schematic-vs-board netlist consistency, DFM threshold checks, IPC-2221 trace current capacity, and BOM coverage",
+    tools: [
+      "verify_netlist_consistency",
+      "audit_fab_rules",
+      "audit_trace_current",
+      "verify_bom_coverage",
+    ],
+  },
+  {
     name: "footprint",
     description:
       "Footprint creation and 3D models: create a footprint, edit its pads, copy a 3D model into the project, attach 3D models to footprint files or to placed footprints",

@@ -45,6 +45,7 @@ from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
 from commands.schematic_net_handlers import SchematicNetHandlersMixin
 from commands.board_ops_handlers import BoardOpsHandlersMixin
+from commands.verification_handlers import VerificationHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -480,6 +481,7 @@ class KiCADInterface(
     QualityHandlersMixin,
     SchematicNetHandlersMixin,
     BoardOpsHandlersMixin,
+    VerificationHandlersMixin,
 ):
     """Main interface class to handle KiCAD operations"""
 
@@ -634,6 +636,11 @@ class KiCADInterface(
             "remove_zone": self._handle_remove_zone,
             "route_polyline": self._handle_route_polyline,
             "board_inventory": self._handle_board_inventory,
+            # Cross-file verification / fab audits (python/commands/verification_handlers.py)
+            "verify_netlist_consistency": self._handle_verify_netlist_consistency,
+            "audit_fab_rules": self._handle_audit_fab_rules,
+            "audit_trace_current": self._handle_audit_trace_current,
+            "verify_bom_coverage": self._handle_verify_bom_coverage,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,

@@ -186,6 +186,12 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   // read-only; ripup_net, resize_net_traces, remove_zone and route_polyline
   // edit the saved .kicad_pcb file.
   "board_inventory",
+  // Cross-file verification / fab audits (python/commands/verification_handlers.py):
+  // read-only; the netlist export and all analysis stay in temp dirs/memory.
+  "audit_fab_rules",
+  "audit_trace_current",
+  "verify_bom_coverage",
+  "verify_netlist_consistency",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */

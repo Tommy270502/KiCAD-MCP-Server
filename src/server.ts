@@ -39,6 +39,7 @@ import { registerValidationTools } from "./tools/validation.js";
 import { registerQualityTools } from "./tools/quality.js";
 import { registerSchematicNetTools } from "./tools/schematic-net.js";
 import { registerBoardOpsTools } from "./tools/board-ops.js";
+import { registerVerificationTools } from "./tools/verification.js";
 import { registerRouterTools } from "./tools/router.js";
 import {
   parseToolboxSetting,
@@ -421,6 +422,7 @@ export class KiCADMcpServer {
     registerQualityTools(this.server, this.callKicadScript.bind(this));
     registerSchematicNetTools(this.server, this.callKicadScript.bind(this));
     registerBoardOpsTools(this.server, this.callKicadScript.bind(this));
+    registerVerificationTools(this.server, this.callKicadScript.bind(this));
     // Register all resources
     registerProjectResources(this.server, this.callKicadScript.bind(this));
     registerBoardResources(this.server, this.callKicadScript.bind(this));
