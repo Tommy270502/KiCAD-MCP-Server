@@ -1769,6 +1769,11 @@ class KiCADInterface(
         "preflight",
         # board_ops: read-only saved-board inventory
         "board_inventory",
+        # verification / fab audits: read-only saved-board analysis
+        "audit_fab_rules",
+        "audit_trace_current",
+        "verify_bom_coverage",
+        "verify_netlist_consistency",
     }
 
     # Parameters naming the board file a command works on, in lookup order.

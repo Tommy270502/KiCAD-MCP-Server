@@ -497,6 +497,7 @@ _SCHEMATIC_READS = {
     "get_sheet_properties",
     "get_wire_connections",
     "list_floating_labels",
+    "list_buses",
     "list_schematic_components",
     "list_schematic_labels",
     "list_schematic_libraries",
