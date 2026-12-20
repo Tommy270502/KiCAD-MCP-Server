@@ -36,6 +36,7 @@ import { registerEagleTools } from "./tools/eagle.js";
 import { registerPcbImportTools } from "./tools/pcb-import.js";
 import { registerVariantTools } from "./tools/variants.js";
 import { registerValidationTools } from "./tools/validation.js";
+import { registerQualityTools } from "./tools/quality.js";
 import { registerRouterTools } from "./tools/router.js";
 import {
   parseToolboxSetting,
@@ -197,6 +198,22 @@ function findPythonExecutable(scriptPath: string): string {
       }
     }
   } else if (isLinux) {
+    // Extracted KiCad AppImage (this workstation): the bundled Python
+    // imports pcbnew directly, and a project venv built on it takes
+    // precedence above. Check it before system Python, whose pcbnew is
+    // almost never present.
+    const appimageCandidates = [
+      process.env.KICAD_APPIMAGE_PYTHON,
+      join(process.env.HOME || "", ".local", "opt", "AppDir", "bin", "python3.11"),
+      join(process.env.HOME || "", ".local", "opt", "AppDir", "bin", "python3"),
+    ].filter(Boolean) as string[];
+    for (const path of appimageCandidates) {
+      if (existsSync(path)) {
+        logger.info(`Found KiCad AppImage Python at: ${path}`);
+        return path;
+      }
+    }
+
     // Linux: Try KiCAD bundled Python locations first
     const linuxKicadPaths = [
       "/usr/lib/kicad/bin/python3",
@@ -399,6 +416,7 @@ export class KiCADMcpServer {
     registerPcbImportTools(this.server, this.callKicadScript.bind(this));
     registerVariantTools(this.server, this.callKicadScript.bind(this));
     registerValidationTools(this.server, this.callKicadScript.bind(this));
+    registerQualityTools(this.server, this.callKicadScript.bind(this));
     // Register all resources
     registerProjectResources(this.server, this.callKicadScript.bind(this));
     registerBoardResources(this.server, this.callKicadScript.bind(this));

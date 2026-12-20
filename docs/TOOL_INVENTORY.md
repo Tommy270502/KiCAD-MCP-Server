@@ -5,9 +5,9 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 264
-**Tools indexed for keyword discovery:** 264 in 21 categories
-**Last updated:** 2026-12-15
+**Tools registered on the server:** 291
+**Tools indexed for keyword discovery:** 291 in 22 categories
+**Last updated:** 2026-12-20
 
 ## How to read this document
 
@@ -526,6 +526,42 @@ _Source: `src/tools/gui-driver.ts`_
 
 ---
 
+## quality.ts (27 tools)
+
+_Source: `src/tools/quality.ts`_
+
+| Tool                         | Description                                                                                                                                           | Discovery |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `diff_snapshots`             | Compare two project snapshots (directories produced by snapshot_project): added/removed/modified files, plus board footprint and schematic...         | `quality` |
+| `restore_snapshot`           | Restore a project directory from a snapshot.                                                                                                          | `quality` |
+| `score_placement`            | Score a board's placement 0-100 with named deductions: footprints outside the Edge.Cuts outline, courtyard bounding-box overlaps, and decoupling...   | `quality` |
+| `audit_sync`                 | Pre-flight schematic-to-board sync audit: references only in the schematic, only on the board, footprint mismatches, and footprints without a...      | `quality` |
+| `measure_pair_skew`          | Measure total routed length per net and the skew between a differential pair.                                                                         | `quality` |
+| `calculate_trace_width`      | Minimum trace width (mm) from current, copper weight and temperature-rise class, using IPC-2221 minimum cross-section tables.                         | `quality` |
+| `estimate_impedance`         | Single-ended impedance estimate (Wheeler's equations, Hammerstad-corrected microstrip / stripline).                                                   | `quality` |
+| `audit_bom`                  | Audit a BOM CSV: missing designators/footprints/LCSC numbers, duplicate designators, and — when the local JLCPCB database is downloaded —...          | `quality` |
+| `validate_for_manufacturing` | Manufacturing pre-flight on a saved board: Edge.Cuts outline presence/closure, footprints present and placed, fiducial heuristic, and kicad-cli...    | `quality` |
+| `export_jlcpcb_package`      | Build a JLCPCB-ready package into a fresh output directory with kicad-cli: Gerbers, drill, position file, and (with schematicPath) BOM, plus a...     | `quality` |
+| `check_pin_map`              | Check symbol/footprint pin consistency: unconnected board pads, and (with schematicPath) pad-count mismatches between the kicad-cli netlist and...    | `quality` |
+| `plan_panel`                 | Plan a panel: panel dimensions for cols x rows copies of a board with rails and spacing.                                                              | `quality` |
+| `generate_panel_pcb`         | Generate a panel .kicad_pcb by tiling footprints, tracks and graphics of the source board.                                                            | `quality` |
+| `list_patterns`              | List circuit pattern templates (decoupling, I2C bus, crystal, LDO power stage) that return concrete component and wiring plans to instantiate with... | `quality` |
+| `get_pattern`                | Get one circuit pattern's component list (lib_id, value, suggested footprint) and wiring plan.                                                        | `quality` |
+| `check_ltspice`              | Report whether an LTspice executable is available (LTSPICE_PATH, PATH, or the Windows install path).                                                  | `quality` |
+| `run_ltspice_headless`       | Run LTspice in batch mode (-b) on a .asc/.cir circuit and return artifacts plus parsed .log measurements.                                             | `quality` |
+| `design_review`              | Composite, read-only design review in one call: ERC + DRC (diagnosed, with cause/fix hints), placement score, schematic/board sync, pin map,...       | `quality` |
+| `explain_erc`                | Run kicad-cli ERC and explain every violation in plain language: likely cause, a concrete fix, and the reported location.                             | `quality` |
+| `explain_drc`                | Run kicad-cli DRC and explain every violation in plain language: likely cause, a concrete fix, and the reported location (including unconnected...    | `quality` |
+| `audit_decoupling`           | Board-file decoupling audit: every non-capacitor footprint on a power net must have a capacitor on the same net + ground within maxDistanceMm...      | `quality` |
+| `audit_testpoints`           | Testpoint coverage: flags boards with no TestPoint footprints and every power/GND net that has no testpoint.                                          | `quality` |
+| `audit_silkscreen`           | Silkscreen audit: flags silkscreen text anchors (fp_text and Reference/Value on \*.SilkS) falling on a pad or within clearanceMm of one.              | `quality` |
+| `summarize_copper_by_class`  | Routed copper (segments only, no vias/zones) grouped by net class inferred from net names: power / ground / differential / clock / signal.            | `quality` |
+| `audit_unrouted`             | Nets on at least minPads pads (default 2) with no routed segment and no zone pour.                                                                    | `quality` |
+| `plan_pattern_instantiation` | Turn a circuit pattern into a concrete batch_add_and_connect plan: components with lib_id, value, footprint, grid position, and a pin->net map.       | `quality` |
+| `parse_ltspice_raw`          | Parse an LTspice binary .raw file: variables and per-vector first/last/min/max/samples summary.                                                       | `quality` |
+
+---
+
 ## toolboxes.ts (3 tools)
 
 _Source: `src/tools/toolboxes.ts`_
@@ -568,12 +604,13 @@ _Source: `src/tools/toolboxes.ts`_
 | `router.ts`              | Tool Discovery                         | 3       |
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
+| `quality.ts`             | quality.ts                             | 27      |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **264** |
+| **Total**                |                                        | **291** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 264 of the 264 registered tools.
+These are the categories `search_tools` searches. They cover 291 of the 291 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -592,12 +629,13 @@ These are the categories `search_tools` searches. They cover 264 of the 264 regi
 | `autoroute`                | 4             |
 | `variants`                 | 5             |
 | `validation`               | 2             |
+| `quality`                  | 27            |
 | `footprint`                | 6             |
 | `import`                   | 2             |
 | `jlcpcb`                   | 7             |
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **264**       |
+| **Indexed total**          | **291**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **264**       |
+| **Registered total**       | **291**       |

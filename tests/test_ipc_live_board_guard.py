@@ -343,6 +343,21 @@ _NOT_LIVE_BOARD_COMMANDS = {
         "loads, saves, copies or creates the project; not an edit of the open board",
     ),
     **dict.fromkeys(
+        [
+            "audit_bom",
+            "calculate_trace_width",
+            "check_ltspice",
+            "diff_snapshots",
+            "estimate_impedance",
+            "get_pattern",
+            "list_patterns",
+            "parse_ltspice_raw",
+            "plan_pattern_instantiation",
+            "run_ltspice_headless",
+        ],
+        "quality calculators, pattern templates and LTspice bridge; never touch the open board",
+    ),
+    **dict.fromkeys(
         ["set_layer_constraints", "set_voltage_clearance_rules"],
         "writes the .kicad_dru rules file, not the board",
     ),

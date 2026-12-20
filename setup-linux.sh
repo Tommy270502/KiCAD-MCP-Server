@@ -156,6 +156,8 @@ else
     "/usr/lib/kicad/bin/python3"
     "/usr/local/lib/kicad/bin/python3"
     "/opt/kicad/bin/python3"
+    "$HOME/.local/opt/AppDir/bin/python3.11"
+    "$HOME/.local/opt/AppDir/bin/python3"
     "$HELPER_PYTHON"
     "/usr/bin/python3"
     "/bin/python3"

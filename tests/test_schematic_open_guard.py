@@ -351,6 +351,9 @@ _NOT_SCHEMATIC_WRITERS = {
     "create_board_from_schematic": "writes the board",
     "create_variant": "writes only the .kicad_pro variant registry",
     "set_symbol_pin_type": "writes a .kicad_sym library",
+    "generate_panel_pcb": "writes a new .kicad_pcb from the board file; no schematic",
+    "restore_snapshot": "copies project files from a snapshot; no schematic edit",
+    "run_ltspice_headless": "runs LTspice on a circuit file; no schematic",
     **dict.fromkeys(
         [
             # board.ts

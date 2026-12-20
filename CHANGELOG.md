@@ -52,6 +52,30 @@ All notable changes to the KiCAD MCP Server project are documented here.
   silkscreen footprint with a specified width in millimetres. It preserves
   holes and excludes the logo from the BOM and position files (#230).
 
+- **Quality / manufacturing-safety toolbox (27 tools, `quality` category).**
+  File-based (S-expr) analysis, read-only except `restore_snapshot` and
+  `generate_panel_pcb`: `diff_snapshots`, `restore_snapshot`,
+  `score_placement`, `audit_sync`, `measure_pair_skew`,
+  `calculate_trace_width`, `estimate_impedance`, `audit_bom`,
+  `validate_for_manufacturing`, `export_jlcpcb_package`, `check_pin_map`,
+  `plan_panel`, `generate_panel_pcb`, `list_patterns`, `get_pattern`,
+  `check_ltspice`, `run_ltspice_headless`, `parse_ltspice_raw`.
+- **`design_review`** runs ERC, DRC, placement scoring, sync, pin-map,
+  decoupling, testpoints, silkscreen, unrouted-net and copper audits in one
+  read-only call and returns a PASS / REVIEW / FAIL / INCOMPLETE verdict
+  (INCOMPLETE, never PASS, when a requested check cannot run). `mode=fab`
+  adds `validate_for_manufacturing` and an optional BOM audit.
+- **`explain_erc` / `explain_drc`** diagnose each `kicad-cli` violation with a
+  likely cause and a concrete fix; raw descriptions are preserved and
+  unmatched violation types are reported in coverage.
+- Board audits: `audit_decoupling` (per power net), `audit_testpoints`,
+  `audit_silkscreen` (text anchors on pads), `summarize_copper_by_class`
+  (name-heuristic net classes) and `audit_unrouted` (multi-pad nets with no
+  segment or zone).
+- **`plan_pattern_instantiation`** turns a pattern into a concrete
+  `batch_add_and_connect` plan (read-only). New patterns: `reset_pullup`,
+  `led_series`, `gpio_pullup`.
+
 ### Bug Fixes
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
