@@ -157,7 +157,9 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   // and calculators; none write a project file.
   "audit_bom",
   "audit_decoupling",
+  "audit_library_tables",
   "audit_silkscreen",
+  "audit_stackup",
   "audit_sync",
   "audit_testpoints",
   "audit_unrouted",
@@ -180,6 +182,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "design_context",
   "score_placement",
   "summarize_copper_by_class",
+  "validate_board_file",
   "validate_for_manufacturing",
 ]);
 

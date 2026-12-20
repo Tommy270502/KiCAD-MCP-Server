@@ -424,6 +424,11 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "libcheck",
+    description: "Saved-file structure, stackup and library-table audits",
+    tools: ["audit_stackup", "audit_library_tables", "validate_board_file"],
+  },
 ];
 
 /**
