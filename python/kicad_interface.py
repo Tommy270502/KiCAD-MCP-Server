@@ -42,6 +42,7 @@ preload_pymupdf()
 import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
+from commands.quality_handlers import QualityHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -472,7 +473,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -580,6 +581,25 @@ class KiCADInterface(SchematicHandlersMixin):
             "is_dirty": self._handle_is_dirty,
             "discard_or_reload": self._handle_discard_or_reload,
             "snapshot_project": self._handle_snapshot_project,
+            # Quality / manufacturing-safety tools (python/commands/quality_handlers.py)
+            "diff_snapshots": self._handle_diff_snapshots,
+            "restore_snapshot": self._handle_restore_snapshot,
+            "score_placement": self._handle_score_placement,
+            "audit_sync": self._handle_audit_sync,
+            "measure_pair_skew": self._handle_measure_pair_skew,
+            "calculate_trace_width": self._handle_calculate_trace_width,
+            "estimate_impedance": self._handle_estimate_impedance,
+            "audit_bom": self._handle_audit_bom,
+            "validate_for_manufacturing": self._handle_validate_for_manufacturing,
+            "export_jlcpcb_package": self._handle_export_jlcpcb_package,
+            "check_pin_map": self._handle_check_pin_map,
+            "plan_panel": self._handle_plan_panel,
+            "generate_panel_pcb": self._handle_generate_panel_pcb,
+            "list_patterns": self._handle_list_patterns,
+            "get_pattern": self._handle_get_pattern,
+            "check_ltspice": self._handle_check_ltspice,
+            "run_ltspice_headless": self._handle_run_ltspice_headless,
+            "parse_ltspice_raw": self._handle_parse_ltspice_raw,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1201,6 +1221,20 @@ class KiCADInterface(SchematicHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
+            # Opt-in safety net (KICAD_MCP_AUTO_SNAPSHOT=1): checkpoint the
+            # project before any mutating command. Never blocks the command;
+            # a failed snapshot is logged and the command proceeds.
+            if os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1" and command not in (
+                "diff_snapshots", "restore_snapshot", "snapshot_project",
+                "list_patterns", "get_pattern", "check_ltspice", "parse_ltspice_raw",
+            ) and not command.startswith(("get_", "list_", "search_", "check_", "validate_",
+                                          "audit_", "score_", "plan_", "measure_", "estimate_",
+                                          "calculate_", "parse_", "is_", "find_", "check_")):
+                try:
+                    self._handle_snapshot_project({"label": f"auto_before_{command}"})
+                except Exception:  # noqa: BLE001 - safety net must never block work
+                    logger.warning("Auto-snapshot before %s failed", command, exc_info=True)
+
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 # An IPC-pinned session whose connection died (GUI closed)
@@ -1541,6 +1575,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "move_footprint_text",
         "place_component_array",
         "replace_board_outline",
+        "restore_snapshot",
         "route_differential_pair",
         "set_active_layer",
         "set_board_origin",
@@ -1570,9 +1605,11 @@ class KiCADInterface(SchematicHandlersMixin):
     # Board reads with no IPC route: they answer from the server's SWIG copy or
     # the board file. While IPC owns the live board the reply says so (#606).
     _BOARD_READS_WITHOUT_IPC = {
+        "audit_sync",
         "audit_via_nets",
         "check_clearance",
         "check_courtyard_overlaps",
+        "check_pin_map",
         "check_placement_clearance",
         "estimate_airwire_lengths",
         "export_3d",
@@ -1586,6 +1623,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_gerbers",
         "export_ipc2581",
         "export_ipcd356",
+        "export_jlcpcb_package",
         "export_odb",
         "export_pcb_dxf",
         "export_pcb_pdf",
@@ -1594,6 +1632,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pos",
         "export_svg",
         "find_component",
+        "generate_panel_pcb",
         "get_board_2d_view",
         "get_board_extents",
         "get_board_origin",
@@ -1606,10 +1645,14 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_ratsnest",
         "get_stackup",
         "list_graphics",
+        "measure_pair_skew",
+        "plan_panel",
         "query_zones",
         "run_drc",
+        "score_placement",
         "summarize_net_copper",
         "summarize_vias",
+        "validate_for_manufacturing",
     }
 
     # Parameters naming the board file a command works on, in lookup order.

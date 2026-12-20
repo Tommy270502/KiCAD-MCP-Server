@@ -318,6 +318,31 @@ export const toolCategories: ToolCategory[] = [
     tools: ["validate_schematic", "validate_symbol_library"],
   },
   {
+    name: "quality",
+    description:
+      "Manufacturing safety and design evidence: snapshot diff/restore, placement scoring, sync audit, pair skew, trace-width and impedance calculators, BOM audit, JLCPCB readiness and package export, pin-map check, panelization, circuit patterns, LTspice bridge",
+    tools: [
+      "diff_snapshots",
+      "restore_snapshot",
+      "score_placement",
+      "audit_sync",
+      "measure_pair_skew",
+      "calculate_trace_width",
+      "estimate_impedance",
+      "audit_bom",
+      "validate_for_manufacturing",
+      "export_jlcpcb_package",
+      "check_pin_map",
+      "plan_panel",
+      "generate_panel_pcb",
+      "list_patterns",
+      "get_pattern",
+      "check_ltspice",
+      "run_ltspice_headless",
+      "parse_ltspice_raw",
+    ],
+  },
+  {
     name: "footprint",
     description:
       "Footprint creation and 3D models: create a footprint, edit its pads, copy a 3D model into the project, attach 3D models to footprint files or to placed footprints",

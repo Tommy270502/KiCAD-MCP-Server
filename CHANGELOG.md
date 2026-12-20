@@ -4,6 +4,41 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Tools
+
+- **Quality / manufacturing-safety toolbox (18 tools, `quality` category).**
+  - Snapshot safety: `diff_snapshots` (file, board-footprint and
+    schematic-component changes between checkpoints) and
+    `restore_snapshot` (takes a pre-restore snapshot by default). Set
+    `KICAD_MCP_AUTO_SNAPSHOT=1` to checkpoint the project before every
+    mutating command.
+  - Manufacturing readiness: `validate_for_manufacturing` (Edge.Cuts outline,
+    placement, fiducial heuristic, independent `kicad-cli` DRC — the board
+    file is never modified) and `export_jlcpcb_package` (Gerbers, drill,
+    position file, BOM and a hashed `manifest.json` in one fresh directory;
+    never uploads anything).
+  - BOM and placement evidence: `audit_bom` (missing LCSC/footprint,
+    duplicates, and — with the local JLCPCB database downloaded — stock,
+    Extended-part and first-price-break cost), `score_placement`,
+    `audit_sync` (pre-flight for `sync_schematic_to_board`),
+    `measure_pair_skew`, and `check_pin_map`.
+  - Calculators: `calculate_trace_width` (IPC-2221 curve fit) and
+    `estimate_impedance` (Hammerstad-Jensen microstrip, Steer centered
+    stripline; both verified against published 50 Ω reference points).
+  - Panelization: `plan_panel` and `generate_panel_pcb` (zones are not
+    duplicated; re-create pours and refill). Circuit patterns:
+    `list_patterns` / `get_pattern` (decoupling, I2C bus, crystal, LDO).
+  - LTspice bridge: `check_ltspice`, `run_ltspice_headless` (`-b` batch,
+    parsed `.log` measurements) and `parse_ltspice_raw` (binary `.raw`
+    variable summaries).
+
+### Improvements
+
+- Python discovery on Linux now checks the extracted KiCad AppImage
+  (`~/.local/opt/AppDir/bin/python3.11`, overridable with
+  `KICAD_APPIMAGE_PYTHON`) before system Python, in both `src/server.ts`
+  and `setup-linux.sh` — the same order the server already prefers.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
