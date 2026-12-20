@@ -192,6 +192,8 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "audit_trace_current",
   "verify_bom_coverage",
   "verify_netlist_consistency",
+  // Read-only fab package verification (python/commands/manufacturing_handlers.py)
+  "verify_fab_package",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */
@@ -227,6 +229,8 @@ export const EXPORT_TOOLS: ReadonlySet<string> = new Set<string>([
   "export_variant_bom",
   "export_vrml",
   "export_jlcpcb_package",
+  "export_fab_bundle",
+  "export_assembly_drawings",
 ]);
 
 /** Whether `mode` allows `tool`. */

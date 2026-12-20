@@ -24,4 +24,5 @@ export { registerQualityTools } from "./quality.js";
 export { registerSchematicNetTools } from "./schematic-net.js";
 export { registerBoardOpsTools } from "./board-ops.js";
 export { registerVerificationTools } from "./verification.js";
+export { registerManufacturingTools } from "./manufacturing.js";
 export { registerDigiKeyApiTools } from "./digikey-api.js";

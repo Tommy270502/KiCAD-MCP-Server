@@ -46,6 +46,7 @@ from commands.quality_handlers import QualityHandlersMixin
 from commands.schematic_net_handlers import SchematicNetHandlersMixin
 from commands.board_ops_handlers import BoardOpsHandlersMixin
 from commands.verification_handlers import VerificationHandlersMixin
+from commands.manufacturing_handlers import ManufacturingHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -482,6 +483,7 @@ class KiCADInterface(
     SchematicNetHandlersMixin,
     BoardOpsHandlersMixin,
     VerificationHandlersMixin,
+    ManufacturingHandlersMixin,
 ):
     """Main interface class to handle KiCAD operations"""
 
@@ -641,6 +643,10 @@ class KiCADInterface(
             "audit_fab_rules": self._handle_audit_fab_rules,
             "audit_trace_current": self._handle_audit_trace_current,
             "verify_bom_coverage": self._handle_verify_bom_coverage,
+            # Manufacturing output tools (python/commands/manufacturing_handlers.py)
+            "export_fab_bundle": self._handle_export_fab_bundle,
+            "verify_fab_package": self._handle_verify_fab_package,
+            "export_assembly_drawings": self._handle_export_assembly_drawings,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1715,6 +1721,8 @@ class KiCADInterface(
         "export_bom",
         "export_drill",
         "export_dsn",
+        "export_fab_bundle",
+        "export_assembly_drawings",
         "export_gencad",
         "export_gerber",
         "export_gerber_single",
@@ -1749,6 +1757,7 @@ class KiCADInterface(
         "score_placement",
         "summarize_copper_by_class",
         "validate_for_manufacturing",
+        "verify_fab_package",
         "design_context",
         "get_project_profile",
         "preflight",
