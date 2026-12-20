@@ -49,6 +49,7 @@ from commands.verification_handlers import VerificationHandlersMixin
 from commands.manufacturing_handlers import ManufacturingHandlersMixin
 from commands.safety_handlers import SafetyHandlersMixin
 from commands import safety as safety_logic
+from commands.netclass_handlers import NetclassHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -487,6 +488,7 @@ class KiCADInterface(
     VerificationHandlersMixin,
     ManufacturingHandlersMixin,
     SafetyHandlersMixin,
+    NetclassHandlersMixin,
 ):
     """Main interface class to handle KiCAD operations"""
 
@@ -656,6 +658,11 @@ class KiCADInterface(
             "list_snapshots": self._handle_list_snapshots,
             "undo_last_mutation": self._handle_undo_last_mutation,
             "get_session_controls": self._handle_get_session_controls,
+            # Project netclass manager (python/commands/netclass_handlers.py)
+            "list_netclasses": self._handle_list_netclasses,
+            "set_netclass": self._handle_set_netclass,
+            "set_netclass_pattern": self._handle_set_netclass_pattern,
+            "audit_netclass_coverage": self._handle_audit_netclass_coverage,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,

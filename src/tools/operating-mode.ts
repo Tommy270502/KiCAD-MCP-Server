@@ -199,6 +199,11 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "verify_netlist_consistency",
   // Read-only fab package verification (python/commands/manufacturing_handlers.py)
   "verify_fab_package",
+  // Project netclass inspection (python/commands/netclass_handlers.py): reads
+  // the project JSON; set_netclass and set_netclass_pattern are mutating and
+  // deliberately absent.
+  "audit_netclass_coverage",
+  "list_netclasses",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */

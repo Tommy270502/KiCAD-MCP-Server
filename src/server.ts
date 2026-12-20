@@ -42,6 +42,7 @@ import { registerBoardOpsTools } from "./tools/board-ops.js";
 import { registerVerificationTools } from "./tools/verification.js";
 import { registerManufacturingTools } from "./tools/manufacturing.js";
 import { registerSafetyTools } from "./tools/safety.js";
+import { registerNetclassTools } from "./tools/netclass.js";
 import { registerRouterTools } from "./tools/router.js";
 import {
   parseToolboxSetting,
@@ -427,6 +428,7 @@ export class KiCADMcpServer {
     registerVerificationTools(this.server, this.callKicadScript.bind(this));
     registerManufacturingTools(this.server, this.callKicadScript.bind(this));
     registerSafetyTools(this.server, this.callKicadScript.bind(this));
+    registerNetclassTools(this.server, this.callKicadScript.bind(this));
     // Register all resources
     registerProjectResources(this.server, this.callKicadScript.bind(this));
     registerBoardResources(this.server, this.callKicadScript.bind(this));
