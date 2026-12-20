@@ -356,6 +356,8 @@ _NOT_SCHEMATIC_WRITERS = {
     "undo_last_mutation": "restores project snapshot files generically; no schematic edit",
     "set_safety_policy": "writes only the .kicad-mcp/safety.json sidecar; no design file",
     "set_project_profile": "writes only the .kicad-mcp/profile.json sidecar; no design file",
+    "set_netclass": "writes only the .kicad_pro project JSON; no schematic",
+    "set_netclass_pattern": "writes only the .kicad_pro project JSON; no schematic",
     "run_ltspice_headless": "runs LTspice on a circuit file; no schematic",
     **dict.fromkeys(
         [

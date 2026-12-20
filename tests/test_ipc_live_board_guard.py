@@ -369,6 +369,15 @@ _NOT_LIVE_BOARD_COMMANDS = {
     ),
     **dict.fromkeys(
         [
+            "list_netclasses",
+            "set_netclass",
+            "set_netclass_pattern",
+            "audit_netclass_coverage",
+        ],
+        "project netclass JSON (or boardPath audit input) only; not the open board",
+    ),
+    **dict.fromkeys(
+        [
             "get_backend_state",
             "get_backend_info",
             "check_kicad_ui",
