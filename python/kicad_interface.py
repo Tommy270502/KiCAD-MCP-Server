@@ -1787,6 +1787,10 @@ class KiCADInterface(
         "audit_trace_current",
         "verify_bom_coverage",
         "verify_netlist_consistency",
+        # libcheck: read-only structure/stackup/library-table audits
+        "audit_stackup",
+        "audit_library_tables",
+        "validate_board_file",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
