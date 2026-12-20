@@ -43,6 +43,7 @@ import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
+from commands.board_ops_handlers import BoardOpsHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -473,7 +474,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin, BoardOpsHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -614,6 +615,12 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "set_project_profile": self._handle_set_project_profile,
             "apply_pattern": self._handle_apply_pattern,
             "design_context": self._handle_design_context,
+            # Saved-board layout maintenance (python/commands/board_ops_handlers.py)
+            "ripup_net": self._handle_ripup_net,
+            "resize_net_traces": self._handle_resize_net_traces,
+            "remove_zone": self._handle_remove_zone,
+            "route_polyline": self._handle_route_polyline,
+            "board_inventory": self._handle_board_inventory,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1643,6 +1650,12 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "suggest_placement",
         "sync_schematic_to_board",
         "update_graphic",
+        # board_ops: direct saved-board file edits (no IPC route; never
+        # auto-saved through SWIG). The handlers add their own lock refusal.
+        "ripup_net",
+        "resize_net_traces",
+        "remove_zone",
+        "route_polyline",
     }
 
     # Whether a call edits, read with each handler's own defaults. A call that
@@ -1719,6 +1732,8 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "design_context",
         "get_project_profile",
         "preflight",
+        # board_ops: read-only saved-board inventory
+        "board_inventory",
     }
 
     # Parameters naming the board file a command works on, in lookup order.

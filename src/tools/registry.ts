@@ -424,6 +424,18 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "board_ops",
+    description:
+      "Saved-board copper geometry maintenance and inventory: net rip-up, trace width resize, zone removal, polyline routing and board inventory",
+    tools: [
+      "ripup_net",
+      "resize_net_traces",
+      "remove_zone",
+      "route_polyline",
+      "board_inventory",
+    ],
+  },
 ];
 
 /**

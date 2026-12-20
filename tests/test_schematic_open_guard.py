@@ -389,6 +389,11 @@ _NOT_SCHEMATIC_WRITERS = {
             "rotate_component",
             "set_footprint_type",
             "suggest_placement",
+            # board-ops.ts (saved-board file edits; no schematic)
+            "remove_zone",
+            "resize_net_traces",
+            "ripup_net",
+            "route_polyline",
             # routing.ts, freerouting.ts, pcb-import.ts
             "add_copper_pour",
             "add_gnd_stitching_vias",
