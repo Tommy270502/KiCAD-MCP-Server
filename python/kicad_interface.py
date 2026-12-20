@@ -50,6 +50,7 @@ from commands.manufacturing_handlers import ManufacturingHandlersMixin
 from commands.safety_handlers import SafetyHandlersMixin
 from commands import safety as safety_logic
 from commands.netclass_handlers import NetclassHandlersMixin
+from commands.libcheck_handlers import LibcheckHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -489,6 +490,7 @@ class KiCADInterface(
     ManufacturingHandlersMixin,
     SafetyHandlersMixin,
     NetclassHandlersMixin,
+    LibcheckHandlersMixin,
 ):
     """Main interface class to handle KiCAD operations"""
 
@@ -663,6 +665,10 @@ class KiCADInterface(
             "set_netclass": self._handle_set_netclass,
             "set_netclass_pattern": self._handle_set_netclass_pattern,
             "audit_netclass_coverage": self._handle_audit_netclass_coverage,
+            # Libcheck / structure audits (python/commands/libcheck_handlers.py)
+            "audit_stackup": self._handle_audit_stackup,
+            "audit_library_tables": self._handle_audit_library_tables,
+            "validate_board_file": self._handle_validate_board_file,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,

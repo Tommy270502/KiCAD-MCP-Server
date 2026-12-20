@@ -489,6 +489,11 @@ export const toolCategories: ToolCategory[] = [
       "audit_netclass_coverage",
     ],
   },
+  {
+    name: "libcheck",
+    description: "Saved-file structure, stackup and library-table audits",
+    tools: ["audit_stackup", "audit_library_tables", "validate_board_file"],
+  },
 ];
 
 /**

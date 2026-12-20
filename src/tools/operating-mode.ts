@@ -157,7 +157,9 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   // and calculators; none write a project file.
   "audit_bom",
   "audit_decoupling",
+  "audit_library_tables",
   "audit_silkscreen",
+  "audit_stackup",
   "audit_sync",
   "audit_testpoints",
   "audit_unrouted",
@@ -186,6 +188,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "get_session_controls",
   "score_placement",
   "summarize_copper_by_class",
+  "validate_board_file",
   "validate_for_manufacturing",
   // Board ops (python/commands/board_ops_handlers.py): only board_inventory is
   // read-only; ripup_net, resize_net_traces, remove_zone and route_polyline
