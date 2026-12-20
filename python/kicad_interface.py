@@ -51,6 +51,7 @@ from commands.safety_handlers import SafetyHandlersMixin
 from commands import safety as safety_logic
 from commands.netclass_handlers import NetclassHandlersMixin
 from commands.libcheck_handlers import LibcheckHandlersMixin
+from commands.remediate_handlers import RemediateHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -491,6 +492,7 @@ class KiCADInterface(
     SafetyHandlersMixin,
     NetclassHandlersMixin,
     LibcheckHandlersMixin,
+    RemediateHandlersMixin,
 ):
     """Main interface class to handle KiCAD operations"""
 
@@ -669,6 +671,10 @@ class KiCADInterface(
             "audit_stackup": self._handle_audit_stackup,
             "audit_library_tables": self._handle_audit_library_tables,
             "validate_board_file": self._handle_validate_board_file,
+            # Remediation tools (python/commands/remediate_handlers.py)
+            "add_fiducials": self._handle_add_fiducials,
+            "mirror_back_side_text": self._handle_mirror_back_side_text,
+            "auto_place_footprint_texts": self._handle_auto_place_footprint_texts,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1668,9 +1674,11 @@ class KiCADInterface(
     # board, or the board file underneath KiCad. Refused while IPC owns the live
     # board (#606).
     _BOARD_EDITS_WITHOUT_IPC = {
+        "add_fiducials",
         "add_gnd_stitching_vias",
         "add_layer",
         "align_components",
+        "auto_place_footprint_texts",
         "assign_net_to_class",
         "autoroute",
         "batch_move_components",
@@ -1684,6 +1692,7 @@ class KiCADInterface(
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
+        "mirror_back_side_text",
         "move_footprint_text",
         "place_component_array",
         "replace_board_outline",

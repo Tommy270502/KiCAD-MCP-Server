@@ -494,6 +494,12 @@ export const toolCategories: ToolCategory[] = [
     description: "Saved-file structure, stackup and library-table audits",
     tools: ["audit_stackup", "audit_library_tables", "validate_board_file"],
   },
+  {
+    name: "remediate",
+    description:
+      "Saved-board DRC remediation helpers: fiducials, back-side text mirroring, silkscreen text placement",
+    tools: ["add_fiducials", "mirror_back_side_text", "auto_place_footprint_texts"],
+  },
 ];
 
 /**

@@ -28,4 +28,5 @@ export { registerManufacturingTools } from "./manufacturing.js";
 export { registerSafetyTools } from "./safety.js";
 export { registerNetclassTools } from "./netclass.js";
 export { registerLibcheckTools } from "./libcheck.js";
+export { registerRemediateTools } from "./remediate.js";
 export { registerDigiKeyApiTools } from "./digikey-api.js";
