@@ -43,6 +43,7 @@ import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
+from commands.remediate_handlers import RemediateHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -473,7 +474,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin, RemediateHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -614,6 +615,10 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "set_project_profile": self._handle_set_project_profile,
             "apply_pattern": self._handle_apply_pattern,
             "design_context": self._handle_design_context,
+            # Remediation tools (python/commands/remediate_handlers.py)
+            "add_fiducials": self._handle_add_fiducials,
+            "mirror_back_side_text": self._handle_mirror_back_side_text,
+            "auto_place_footprint_texts": self._handle_auto_place_footprint_texts,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1616,9 +1621,11 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
     # board, or the board file underneath KiCad. Refused while IPC owns the live
     # board (#606).
     _BOARD_EDITS_WITHOUT_IPC = {
+        "add_fiducials",
         "add_gnd_stitching_vias",
         "add_layer",
         "align_components",
+        "auto_place_footprint_texts",
         "assign_net_to_class",
         "autoroute",
         "batch_move_components",
@@ -1632,6 +1639,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
+        "mirror_back_side_text",
         "move_footprint_text",
         "place_component_array",
         "replace_board_outline",

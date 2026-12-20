@@ -463,6 +463,14 @@ _NOT_SCHEMATIC_WRITERS = {
     ),
     **dict.fromkeys(
         [
+            "add_fiducials",
+            "auto_place_footprint_texts",
+            "mirror_back_side_text",
+        ],
+        "writes the board (saved-board remediation helpers)",
+    ),
+    **dict.fromkeys(
+        [
             "install_gui_driver",
             "uninstall_gui_driver",
             "kicad_gui_click",

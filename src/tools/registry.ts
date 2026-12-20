@@ -424,6 +424,12 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "remediate",
+    description:
+      "Saved-board DRC remediation helpers: fiducials, back-side text mirroring, silkscreen text placement",
+    tools: ["add_fiducials", "mirror_back_side_text", "auto_place_footprint_texts"],
+  },
 ];
 
 /**
