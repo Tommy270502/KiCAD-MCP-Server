@@ -43,6 +43,7 @@ import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
+from commands.manufacturing_handlers import ManufacturingHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -473,7 +474,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin, ManufacturingHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -614,6 +615,10 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "set_project_profile": self._handle_set_project_profile,
             "apply_pattern": self._handle_apply_pattern,
             "design_context": self._handle_design_context,
+            # Manufacturing output tools (python/commands/manufacturing_handlers.py)
+            "export_fab_bundle": self._handle_export_fab_bundle,
+            "verify_fab_package": self._handle_verify_fab_package,
+            "export_assembly_drawings": self._handle_export_assembly_drawings,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1682,6 +1687,8 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "export_bom",
         "export_drill",
         "export_dsn",
+        "export_fab_bundle",
+        "export_assembly_drawings",
         "export_gencad",
         "export_gerber",
         "export_gerber_single",
@@ -1716,6 +1723,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "score_placement",
         "summarize_copper_by_class",
         "validate_for_manufacturing",
+        "verify_fab_package",
         "design_context",
         "get_project_profile",
         "preflight",

@@ -424,6 +424,12 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "manufacturing",
+    description:
+      "Fabrication/assembly output packaging, package verification and assembly drawings: fab bundle export with manifest hashes and zip, read-only package verdict (PASS/REVIEW/FAIL/INCOMPLETE), and per-side assembly drawings",
+    tools: ["export_fab_bundle", "verify_fab_package", "export_assembly_drawings"],
+  },
 ];
 
 /**

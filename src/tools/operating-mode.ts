@@ -181,6 +181,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",
+  "verify_fab_package",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */
@@ -216,6 +217,8 @@ export const EXPORT_TOOLS: ReadonlySet<string> = new Set<string>([
   "export_variant_bom",
   "export_vrml",
   "export_jlcpcb_package",
+  "export_fab_bundle",
+  "export_assembly_drawings",
 ]);
 
 /** Whether `mode` allows `tool`. */
