@@ -181,6 +181,11 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",
+  // Project netclass inspection (python/commands/netclass_handlers.py): reads
+  // the project JSON; set_netclass and set_netclass_pattern are mutating and
+  // deliberately absent.
+  "audit_netclass_coverage",
+  "list_netclasses",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */

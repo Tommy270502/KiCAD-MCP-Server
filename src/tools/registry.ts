@@ -424,6 +424,17 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "netclass",
+    description:
+      "Project netclass definitions, pattern membership and coverage audits",
+    tools: [
+      "list_netclasses",
+      "set_netclass",
+      "set_netclass_pattern",
+      "audit_netclass_coverage",
+    ],
+  },
 ];
 
 /**
