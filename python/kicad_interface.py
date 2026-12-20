@@ -43,6 +43,7 @@ import sexpdata
 from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
+from commands.schematic_net_handlers import SchematicNetHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -473,7 +474,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
+class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin, SchematicNetHandlersMixin):
     """Main interface class to handle KiCAD operations"""
 
     def __init__(self) -> None:
@@ -614,6 +615,13 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
             "set_project_profile": self._handle_set_project_profile,
             "apply_pattern": self._handle_apply_pattern,
             "design_context": self._handle_design_context,
+            # Schematic net authoring tools (python/commands/schematic_net_handlers.py)
+            "add_bus": self._handle_add_bus,
+            "add_bus_entry": self._handle_add_bus_entry,
+            "delete_bus": self._handle_delete_bus,
+            "list_buses": self._handle_list_buses,
+            "add_junction": self._handle_add_junction,
+            "rename_schematic_net": self._handle_rename_schematic_net,
             "get_project_info": self.project_commands.get_project_info,
             # Board commands
             "set_board_size": self.board_commands.set_board_size,
@@ -1772,7 +1780,10 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
     # project's schematic is open in KiCad (_refuse_if_schematic_open). Those in
     # _SCHEMATIC_WRITE_CONDITIONS write only when their parameters ask for it.
     _SCHEMATIC_MUTATING_COMMANDS = {
+        "add_bus",
+        "add_bus_entry",
         "add_hierarchical_sheet",
+        "add_junction",
         "add_library_symbol_property",
         "add_no_connect",
         "add_schematic_component",
@@ -1796,6 +1807,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "create_hierarchical_subsheet",
         "create_project",
         "create_schematic",
+        "delete_bus",
         "delete_schematic_component",
         "delete_schematic_net_label",
         "delete_schematic_wire",
@@ -1808,6 +1820,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "move_schematic_net_label",
         "remove_hierarchical_sheet",
         "remove_schematic_component_property",
+        "rename_schematic_net",
         "repair_flat_symbols",
         "replace_instance_lib_ids",
         "replace_schematic_component",
@@ -1830,6 +1843,7 @@ class KiCADInterface(SchematicHandlersMixin, QualityHandlersMixin):
         "enrich_datasheets": lambda p: not bool(p.get("dry_run", False)),
         "lint_offgrid": lambda p: bool(p.get("fix", False)),
         "lint_schematic_cosmetic": lambda p: not bool(p.get("dryRun", False)),
+        "rename_schematic_net": lambda p: not bool(p.get("dryRun", False)),
         "repair_flat_symbols": lambda p: not bool(p.get("dryRun", True))
         and str(p.get("path", "")).endswith(".kicad_sch"),
         "suggest_schematic_declutter": lambda p: bool(p.get("apply", False)),

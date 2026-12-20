@@ -178,6 +178,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "preflight",
   "get_project_profile",
   "design_context",
+  "list_buses",
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",

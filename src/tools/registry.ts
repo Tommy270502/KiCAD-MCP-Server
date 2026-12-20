@@ -424,6 +424,19 @@ export const toolCategories: ToolCategory[] = [
       "kicad_gui_click_atspi",
     ],
   },
+  {
+    name: "schematic_net",
+    description:
+      "Bus, junction and net-name authoring on .kicad_sch files: add/delete/list buses and bus entries, add junctions, and rename schematic net labels",
+    tools: [
+      "add_bus",
+      "add_bus_entry",
+      "delete_bus",
+      "list_buses",
+      "add_junction",
+      "rename_schematic_net",
+    ],
+  },
 ];
 
 /**
