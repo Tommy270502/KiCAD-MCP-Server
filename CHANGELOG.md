@@ -32,6 +32,24 @@ All notable changes to the KiCAD MCP Server project are documented here.
     parsed `.log` measurements) and `parse_ltspice_raw` (binary `.raw`
     variable summaries).
 
+- **Quality review gate and diagnosis (9 more tools, 27 total in `quality`).**
+  - `design_review` runs ERC, DRC, placement scoring, schematic/board sync,
+    pin-map, decoupling, testpoint, silkscreen, unrouted-net and copper
+    audits in one read-only call and returns a PASS / REVIEW / FAIL /
+    INCOMPLETE verdict (INCOMPLETE, never PASS, when a requested check
+    cannot run). `mode=fab` adds `validate_for_manufacturing` and an
+    optional BOM audit.
+  - `explain_erc` / `explain_drc` diagnose each `kicad-cli` violation with a
+    likely cause and a concrete fix; raw descriptions are preserved and
+    unmatched violation types are reported in coverage.
+  - Board audits: `audit_decoupling` (per power net, board file),
+    `audit_testpoints`, `audit_silkscreen` (text anchors on pads),
+    `summarize_copper_by_class` (name-heuristic net classes) and
+    `audit_unrouted` (multi-pad nets with no segment or zone).
+  - `plan_pattern_instantiation` turns a pattern into a concrete
+    `batch_add_and_connect` plan (read-only). New patterns: `reset_pullup`,
+    `led_series`, `gpio_pullup`.
+
 ### Improvements
 
 - Python discovery on Linux now checks the extracted KiCad AppImage

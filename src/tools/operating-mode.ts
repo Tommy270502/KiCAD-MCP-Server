@@ -156,18 +156,27 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   // Quality analysis (python/commands/quality_handlers.py): read-only checks
   // and calculators; none write a project file.
   "audit_bom",
+  "audit_decoupling",
+  "audit_silkscreen",
   "audit_sync",
+  "audit_testpoints",
+  "audit_unrouted",
   "calculate_trace_width",
   "check_ltspice",
   "check_pin_map",
+  "design_review",
   "diff_snapshots",
   "estimate_impedance",
+  "explain_drc",
+  "explain_erc",
   "get_pattern",
   "list_patterns",
   "measure_pair_skew",
   "parse_ltspice_raw",
   "plan_panel",
+  "plan_pattern_instantiation",
   "score_placement",
+  "summarize_copper_by_class",
   "validate_for_manufacturing",
 ]);
 

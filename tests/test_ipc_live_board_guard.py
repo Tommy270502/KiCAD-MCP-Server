@@ -352,6 +352,7 @@ _NOT_LIVE_BOARD_COMMANDS = {
             "get_pattern",
             "list_patterns",
             "parse_ltspice_raw",
+            "plan_pattern_instantiation",
             "run_ltspice_headless",
         ],
         "quality calculators, pattern templates and LTspice bridge; never touch the open board",

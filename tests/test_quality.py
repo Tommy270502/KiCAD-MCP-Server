@@ -16,10 +16,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 from commands import quality as q  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # Fixture builders
 # ---------------------------------------------------------------------------
+
 
 def board_text(footprints, outline=((0, 0), (40, 0), (40, 30), (0, 30)), tracks=(), zones=0):
     parts = ['(kicad_pcb (version 20241211) (generator "test") (general (page 1))']
@@ -39,9 +39,9 @@ def board_text(footprints, outline=((0, 0), (40, 0), (40, 30), (0, 30)), tracks=
             f' (footprint "{fp["lib_id"]}" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001")'
             f' (at {fp["x"]} {fp["y"]})'
             f' (property "Reference" "{fp["ref"]}" (at 0 1) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000002")'
-            f'  (effects (font (size 1 1) (thickness 0.15))))'
+            f"  (effects (font (size 1 1) (thickness 0.15))))"
             f' (property "Value" "{fp["value"]}" (at 0 -1) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000003")'
-            f'  (effects (font (size 1 1) (thickness 0.15)))){courtyard}{pads})'
+            f"  (effects (font (size 1 1) (thickness 0.15)))){courtyard}{pads})"
         )
     for track in tracks:
         (x1, y1), (x2, y2), width, layer, net = track
@@ -49,7 +49,9 @@ def board_text(footprints, outline=((0, 0), (40, 0), (40, 30), (0, 30)), tracks=
             f' (segment (start {x1} {y1}) (end {x2} {y2}) (width {width}) (layer "{layer}") (net 0 "{net}"))'
         )
     for i in range(zones):
-        parts.append(f' (zone (uuid "00000000-0000-0000-0000-0000000000{i:02d}") (net 0 "GND") (layers "F.Cu"))')
+        parts.append(
+            f' (zone (uuid "00000000-0000-0000-0000-0000000000{i:02d}") (net 0 "GND") (layers "F.Cu"))'
+        )
     return "\n".join(parts) + "\n)"
 
 
@@ -75,14 +77,38 @@ def good_board(tmp_path):
     return write_board(
         tmp_path,
         footprints=[
-            {"ref": "U1", "value": "MCU", "lib_id": "Package_DIP:DIP-8", "x": 10, "y": 10,
-             "courtyard": (9, 9), "pads": [("1", "3V3"), ("8", "GND")]},
-            {"ref": "C1", "value": "100n", "lib_id": "Capacitor_SMD:C_0402_1005Metric", "x": 11, "y": 11,
-             "courtyard": (10.5, 10.5), "pads": [("1", "3V3"), ("2", "GND")]},
-            {"ref": "R1", "value": "10k", "lib_id": "Resistor_SMD:R_0603_1608Metric", "x": 25, "y": 20,
-             "courtyard": (24, 19), "pads": [("1", "3V3"), ("2", "GND")]},
+            {
+                "ref": "U1",
+                "value": "MCU",
+                "lib_id": "Package_DIP:DIP-8",
+                "x": 10,
+                "y": 10,
+                "courtyard": (9, 9),
+                "pads": [("1", "3V3"), ("8", "GND")],
+            },
+            {
+                "ref": "C1",
+                "value": "100n",
+                "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                "x": 11,
+                "y": 11,
+                "courtyard": (10.5, 10.5),
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
+            {
+                "ref": "R1",
+                "value": "10k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 25,
+                "y": 20,
+                "courtyard": (24, 19),
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
         ],
-        tracks=[((10, 10), (20, 10), 0.25, "F.Cu", "3V3"), ((20, 10), (20, 20), 0.25, "F.Cu", "3V3")],
+        tracks=[
+            ((10, 10), (20, 10), 0.25, "F.Cu", "3V3"),
+            ((20, 10), (20, 20), 0.25, "F.Cu", "3V3"),
+        ],
     )
 
 
@@ -90,10 +116,17 @@ def good_board(tmp_path):
 # Calculators (verified against published reference points)
 # ---------------------------------------------------------------------------
 
+
 def test_trace_width_matches_ipc2221_reference_points():
-    assert q.calculate_trace_width(2.0, 1.0, 20, "external")["min_width_mm"] == pytest.approx(0.51, abs=0.01)
-    assert q.calculate_trace_width(1.0, 1.0, 10, "internal")["min_width_mm"] == pytest.approx(0.78, abs=0.01)
-    assert q.calculate_trace_width(5.0, 1.0, 20, "external")["min_width_mm"] == pytest.approx(1.82, abs=0.02)
+    assert q.calculate_trace_width(2.0, 1.0, 20, "external")["min_width_mm"] == pytest.approx(
+        0.51, abs=0.01
+    )
+    assert q.calculate_trace_width(1.0, 1.0, 10, "internal")["min_width_mm"] == pytest.approx(
+        0.78, abs=0.01
+    )
+    assert q.calculate_trace_width(5.0, 1.0, 20, "external")["min_width_mm"] == pytest.approx(
+        1.82, abs=0.02
+    )
 
 
 def test_trace_width_rejects_bad_inputs():
@@ -104,13 +137,17 @@ def test_trace_width_rejects_bad_inputs():
 def test_microstrip_impedance_reference_points():
     # aestechno Hammerstad-Jensen table, er 4.3, 1 oz copper.
     for height, width in [(0.1, 0.170), (0.2, 0.360), (0.36, 0.667), (1.6, 3.07)]:
-        assert q.estimate_impedance("microstrip", height, 4.3, width)["z0_ohm"] == pytest.approx(50, abs=1.0)
+        assert q.estimate_impedance("microstrip", height, 4.3, width)["z0_ohm"] == pytest.approx(
+            50, abs=1.0
+        )
 
 
 def test_stripline_impedance_reference_points():
     # electronicscalc / aestechno, er 4.3, 1 oz: 50 ohm widths by plane spacing.
     for spacing, width in [(0.4, 0.125), (0.8, 0.294), (1.0, 0.378)]:
-        assert q.estimate_impedance("stripline", spacing, 4.3, width)["z0_ohm"] == pytest.approx(50, abs=1.5)
+        assert q.estimate_impedance("stripline", spacing, 4.3, width)["z0_ohm"] == pytest.approx(
+            50, abs=1.5
+        )
 
 
 def test_impedance_rejects_bad_inputs():
@@ -121,6 +158,7 @@ def test_impedance_rejects_bad_inputs():
 # ---------------------------------------------------------------------------
 # Parsing helpers
 # ---------------------------------------------------------------------------
+
 
 def test_board_outline_poly_and_missing(tmp_path):
     board = q.parse_sexp(good_board(tmp_path))
@@ -136,7 +174,7 @@ def test_board_outline_line_chain(tmp_path):
     """KiCad 10 writes rounded-rectangle outlines as gr_line/gr_arc chains."""
     path = tmp_path / "chain.kicad_pcb"
     path.write_text(
-        '(kicad_pcb (version 20241211)\n'
+        "(kicad_pcb (version 20241211)\n"
         ' (gr_line (start 3 0) (end 82 0) (layer "Edge.Cuts"))\n'
         ' (gr_arc (start 82 0) (mid 84.12 0.88) (end 85 3) (layer "Edge.Cuts"))\n'
         ' (gr_line (start 85 3) (end 85 52) (layer "Edge.Cuts"))\n'
@@ -152,7 +190,13 @@ def test_board_outline_line_chain(tmp_path):
 def test_board_footprints_extracts_pads_and_courtyard(tmp_path):
     fps = q.board_footprints(q.parse_sexp(good_board(tmp_path)))
     by_ref = {f["reference"]: f for f in fps}
-    assert by_ref["U1"]["pads"][0] == {"number": "1", "net": "3V3", "type": "smd"}
+    assert by_ref["U1"]["pads"][0] == {
+        "number": "1",
+        "net": "3V3",
+        "type": "smd",
+        "at": [0.5, 0],
+        "size": [1, 0.5],
+    }
     assert by_ref["U1"]["courtyard"] == [9, 9, 11, 11]
     assert by_ref["C1"]["at"] == [11, 11]
 
@@ -160,6 +204,7 @@ def test_board_footprints_extracts_pads_and_courtyard(tmp_path):
 # ---------------------------------------------------------------------------
 # Placement scoring
 # ---------------------------------------------------------------------------
+
 
 def test_score_placement_good_board_scores_high(tmp_path):
     result = q.score_placement(good_board(tmp_path))
@@ -173,16 +218,44 @@ def test_score_placement_flags_outside_overlap_and_far_decoupling(tmp_path):
     path = write_board(
         tmp_path,
         footprints=[
-            {"ref": "U1", "value": "MCU", "lib_id": "Package_DIP:DIP-8", "x": 10, "y": 10,
-             "courtyard": (9, 9), "pads": [("1", "3V3"), ("8", "GND")]},
+            {
+                "ref": "U1",
+                "value": "MCU",
+                "lib_id": "Package_DIP:DIP-8",
+                "x": 10,
+                "y": 10,
+                "courtyard": (9, 9),
+                "pads": [("1", "3V3"), ("8", "GND")],
+            },
             # Courtyard overlaps U1 and sits far from any 3V3 footprint.
-            {"ref": "C1", "value": "100n", "lib_id": "Capacitor_SMD:C_0402_1005Metric", "x": 10, "y": 10,
-             "courtyard": (9.5, 9.5), "pads": [("1", "3V3"), ("2", "GND")]},
-            {"ref": "C2", "value": "100n", "lib_id": "Capacitor_SMD:C_0402_1005Metric", "x": 38, "y": 28,
-             "courtyard": (37, 27), "pads": [("1", "3V3"), ("2", "GND")]},
+            {
+                "ref": "C1",
+                "value": "100n",
+                "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                "x": 10,
+                "y": 10,
+                "courtyard": (9.5, 9.5),
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
+            {
+                "ref": "C2",
+                "value": "100n",
+                "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                "x": 38,
+                "y": 28,
+                "courtyard": (37, 27),
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
             # Outside the outline.
-            {"ref": "R9", "value": "10k", "lib_id": "Resistor_SMD:R_0603_1608Metric", "x": 45, "y": 20,
-             "courtyard": (44, 19), "pads": [("1", "GND"), ("2", "GND")]},
+            {
+                "ref": "R9",
+                "value": "10k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 45,
+                "y": 20,
+                "courtyard": (44, 19),
+                "pads": [("1", "GND"), ("2", "GND")],
+            },
         ],
     )
     result = q.score_placement(path)
@@ -197,19 +270,49 @@ def test_score_placement_flags_outside_overlap_and_far_decoupling(tmp_path):
 # Snapshot diff
 # ---------------------------------------------------------------------------
 
+
 def test_diff_snapshots_files_and_board(tmp_path):
-    a = tmp_path / "a"; b = tmp_path / "b"
-    a.mkdir(); b.mkdir()
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
     (a / "notes.txt").write_text("same")
     (b / "notes.txt").write_text("same")
     (a / "old.txt").write_text("gone")
     (b / "new.txt").write_text("fresh")
-    (a / "test.kicad_pcb").write_text(board_text([{"ref": "R1", "value": "10k",
-                                                   "lib_id": "Resistor_SMD:R_0603_1608Metric", "x": 5, "y": 5}]))
-    (b / "test.kicad_pcb").write_text(board_text([
-        {"ref": "R1", "value": "10k", "lib_id": "Resistor_SMD:R_0603_1608Metric", "x": 5, "y": 5},
-        {"ref": "C1", "value": "100n", "lib_id": "Capacitor_SMD:C_0402_1005Metric", "x": 8, "y": 5},
-    ]))
+    (a / "test.kicad_pcb").write_text(
+        board_text(
+            [
+                {
+                    "ref": "R1",
+                    "value": "10k",
+                    "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                    "x": 5,
+                    "y": 5,
+                }
+            ]
+        )
+    )
+    (b / "test.kicad_pcb").write_text(
+        board_text(
+            [
+                {
+                    "ref": "R1",
+                    "value": "10k",
+                    "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                    "x": 5,
+                    "y": 5,
+                },
+                {
+                    "ref": "C1",
+                    "value": "100n",
+                    "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                    "x": 8,
+                    "y": 5,
+                },
+            ]
+        )
+    )
     result = q.diff_snapshot_dirs(a, b)
     assert result["success"] is True
     assert result["added_files"] == ["new.txt"]
@@ -221,16 +324,36 @@ def test_diff_snapshots_files_and_board(tmp_path):
 # Sync audit / skew
 # ---------------------------------------------------------------------------
 
+
 def test_audit_sync_reports_all_mismatch_kinds(tmp_path):
     sch = tmp_path / "test.kicad_sch"
-    sch.write_text(schematic_text([
-        ("R1", "10k", "Resistor_SMD:R_0603_1608Metric", "Device:R"),
-        ("R2", "1k", "Resistor_SMD:R_0603_1608Metric", "Device:R"),
-    ]))
-    board = write_board(tmp_path, footprints=[
-        {"ref": "R1", "value": "10k", "lib_id": "Resistor_SMD:R_0805_2012Metric", "x": 5, "y": 5},
-        {"ref": "R3", "value": "4k7", "lib_id": "Resistor_SMD:R_0603_1608Metric", "x": 9, "y": 5},
-    ])
+    sch.write_text(
+        schematic_text(
+            [
+                ("R1", "10k", "Resistor_SMD:R_0603_1608Metric", "Device:R"),
+                ("R2", "1k", "Resistor_SMD:R_0603_1608Metric", "Device:R"),
+            ]
+        )
+    )
+    board = write_board(
+        tmp_path,
+        footprints=[
+            {
+                "ref": "R1",
+                "value": "10k",
+                "lib_id": "Resistor_SMD:R_0805_2012Metric",
+                "x": 5,
+                "y": 5,
+            },
+            {
+                "ref": "R3",
+                "value": "4k7",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 9,
+                "y": 5,
+            },
+        ],
+    )
     result = q.audit_sync(sch, board)
     assert result["only_in_schematic"] == ["R2"]
     assert result["only_on_board"] == ["R3"]
@@ -238,11 +361,15 @@ def test_audit_sync_reports_all_mismatch_kinds(tmp_path):
 
 
 def test_measure_pair_skew_explicit_and_scan(tmp_path):
-    path = write_board(tmp_path, footprints=[], tracks=[
-        ((0, 0), (10, 0), 0.2, "F.Cu", "CLK_P"),
-        ((0, 1), (6, 1), 0.2, "F.Cu", "CLK_N"),
-        ((0, 2), (3, 2), 0.2, "F.Cu", "DATA"),
-    ])
+    path = write_board(
+        tmp_path,
+        footprints=[],
+        tracks=[
+            ((0, 0), (10, 0), 0.2, "F.Cu", "CLK_P"),
+            ((0, 1), (6, 1), 0.2, "F.Cu", "CLK_N"),
+            ((0, 2), (3, 2), 0.2, "F.Cu", "DATA"),
+        ],
+    )
     explicit = q.measure_pair_skew(path, "CLK_P", "CLK_N")
     assert explicit["length_a_mm"] == pytest.approx(10) and explicit["skew_mm"] == pytest.approx(4)
     scanned = q.measure_pair_skew(path)
@@ -253,9 +380,18 @@ def test_measure_pair_skew_explicit_and_scan(tmp_path):
 # Patterns / BOM
 # ---------------------------------------------------------------------------
 
+
 def test_patterns_round_trip():
     names = {p["name"] for p in q.list_patterns()["patterns"]}
-    assert {"decoupling", "i2c_bus", "crystal", "ldo_power"} <= names
+    assert {
+        "decoupling",
+        "i2c_bus",
+        "crystal",
+        "ldo_power",
+        "reset_pullup",
+        "led_series",
+        "gpio_pullup",
+    } <= names
     plan = q.get_pattern("decoupling")
     assert plan["success"] is True and plan["components"]
     assert any("pin2 -> GND" in c for c in plan["connections"])
@@ -265,16 +401,50 @@ def test_patterns_round_trip():
 def test_audit_bom_rows_with_lookup(tmp_path):
     bom = tmp_path / "bom.csv"
     with bom.open("w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["Designator", "Value", "Footprint", "LCSC", "Quantity"])
+        writer = csv.DictWriter(
+            fh, fieldnames=["Designator", "Value", "Footprint", "LCSC", "Quantity"]
+        )
         writer.writeheader()
-        writer.writerow({"Designator": "R1", "Value": "10k", "Footprint": "R_0603", "LCSC": "C100", "Quantity": "1"})
-        writer.writerow({"Designator": "R1", "Value": "10k", "Footprint": "", "LCSC": "", "Quantity": "1"})
-        writer.writerow({"Designator": "U1", "Value": "MCU", "Footprint": "DIP-8", "LCSC": "C200", "Quantity": "1"})
-        writer.writerow({"Designator": "C1", "Value": "100n", "Footprint": "C_0402", "LCSC": "C999", "Quantity": "1"})
+        writer.writerow(
+            {
+                "Designator": "R1",
+                "Value": "10k",
+                "Footprint": "R_0603",
+                "LCSC": "C100",
+                "Quantity": "1",
+            }
+        )
+        writer.writerow(
+            {"Designator": "R1", "Value": "10k", "Footprint": "", "LCSC": "", "Quantity": "1"}
+        )
+        writer.writerow(
+            {
+                "Designator": "U1",
+                "Value": "MCU",
+                "Footprint": "DIP-8",
+                "LCSC": "C200",
+                "Quantity": "1",
+            }
+        )
+        writer.writerow(
+            {
+                "Designator": "C1",
+                "Value": "100n",
+                "Footprint": "C_0402",
+                "LCSC": "C999",
+                "Quantity": "1",
+            }
+        )
 
     def lookup(lcsc):
-        return {"C100": {"stock": 500, "library_type": "Basic", "price_breaks": [{"price": 0.01}]},
-                "C200": {"stock": 0, "library_type": "Extended", "price_breaks": [{"price": 2.50}]}}[lcsc] if lcsc in ("C100", "C200") else None
+        return (
+            {
+                "C100": {"stock": 500, "library_type": "Basic", "price_breaks": [{"price": 0.01}]},
+                "C200": {"stock": 0, "library_type": "Extended", "price_breaks": [{"price": 2.50}]},
+            }[lcsc]
+            if lcsc in ("C100", "C200")
+            else None
+        )
 
     result = q.audit_bom_rows(q.parse_bom_csv(bom)["rows"], lookup=lookup, quantity=10)
     kinds = {i["kind"] for i in result["issues"]}
@@ -288,6 +458,7 @@ def test_audit_bom_rows_with_lookup(tmp_path):
 # Panelization
 # ---------------------------------------------------------------------------
 
+
 def test_plan_panel_dimensions(tmp_path):
     plan = q.plan_panel(good_board(tmp_path), 2, 2, rail_width_mm=5.0, spacing_mm=3.0)
     assert plan["success"] is True
@@ -297,7 +468,9 @@ def test_plan_panel_dimensions(tmp_path):
 
 def test_generate_panel_pcb_duplicates_footprints(tmp_path):
     out = tmp_path / "panel.kicad_pcb"
-    result = q.generate_panel_pcb(good_board(tmp_path), out, 2, 1, rail_width_mm=5.0, spacing_mm=3.0)
+    result = q.generate_panel_pcb(
+        good_board(tmp_path), out, 2, 1, rail_width_mm=5.0, spacing_mm=3.0
+    )
     assert result["success"] is True
     fps = q.board_footprints(q.parse_sexp(out))
     assert len(fps) == 6  # 3 source footprints x 2 copies
@@ -309,6 +482,7 @@ def test_generate_panel_pcb_duplicates_footprints(tmp_path):
 # LTspice parsing
 # ---------------------------------------------------------------------------
 
+
 def test_parse_ltspice_raw_synthetic(tmp_path):
     raw = tmp_path / "sim.raw"
     header = b"Title: test circuit\nVariables=2\n0\ttime\n1\tV(out)\nBinary:\n"
@@ -317,11 +491,18 @@ def test_parse_ltspice_raw_synthetic(tmp_path):
     result = q.parse_ltspice_raw(raw)
     assert result["success"] is True
     assert result["variables"] == ["time", "V(out)"] and result["samples"] == 4
-    assert result["summary"]["V(out)"] == {"first": 0.0, "last": 4.5, "min": 0.0, "max": 4.5, "samples": 4}
+    assert result["summary"]["V(out)"] == {
+        "first": 0.0,
+        "last": 4.5,
+        "min": 0.0,
+        "max": 4.5,
+        "samples": 4,
+    }
 
 
 def test_parse_ltspice_raw_rejects_text(tmp_path):
-    path = tmp_path / "x.raw"; path.write_text("not a binary raw file")
+    path = tmp_path / "x.raw"
+    path.write_text("not a binary raw file")
     assert q.parse_ltspice_raw(path)["success"] is False
 
 
@@ -330,3 +511,286 @@ def test_parse_ltspice_log_measurements(tmp_path):
     log.write_text("Circuit: test\nDate: today\n.meas i1 peak\n i1: 3.3 V\nError: none\n")
     result = q.parse_ltspice_log(log)
     assert result["measurements"] == {"i1": "3.3 V"} and result["has_measurement"] is True
+
+
+# ---------------------------------------------------------------------------
+# ERC / DRC diagnosis
+# ---------------------------------------------------------------------------
+
+
+def test_explain_erc_report_maps_known_types_and_counts():
+    report = {
+        "source": "test.kicad_sch",
+        "violations": [],
+        "sheets": [
+            {
+                "path": "/",
+                "violations": [
+                    {
+                        "type": "power_pin_not_driven",
+                        "severity": "error",
+                        "description": "Power pin not driven",
+                        "items": [{"description": "U1 pin 1", "pos": {"x": 1, "y": 2}}],
+                    },
+                    {
+                        "type": "pin_not_connected",
+                        "severity": "warning",
+                        "description": "Pin not connected",
+                        "items": [],
+                    },
+                    {
+                        "type": "some_future_check",
+                        "severity": "info",
+                        "description": "Mystery",
+                        "items": [],
+                    },
+                ],
+            }
+        ],
+    }
+    result = q.explain_erc_report(report)
+    assert result["counts"] == {"error": 1, "warning": 1, "info": 1}
+    assert "power pin" in result["issues"][0]["cause"].lower()
+    assert result["issues"][0]["locations"][0]["description"] == "U1 pin 1"
+    assert result["coverage"]["unmapped_types"] == ["some_future_check"]
+
+
+def test_explain_drc_report_maps_silkscreen_and_unconnected():
+    report = {
+        "source": "test.kicad_pcb",
+        "violations": [
+            {
+                "type": "silk_overlap",
+                "severity": "warning",
+                "description": "Silkscreen clearance",
+                "items": [{"description": "Circle of TP6", "pos": {"x": 5.5, "y": 16.5}}],
+            },
+            {
+                "type": "unconnected_items",
+                "severity": "error",
+                "description": "Unconnected",
+                "items": [],
+            },
+        ],
+        "unconnected_items": [{"description": "Net DATA", "pos": {"x": 0, "y": 0}}],
+    }
+    result = q.explain_drc_report(report)
+    assert result["counts"]["warning"] == 1 and result["counts"]["error"] == 1
+    assert "Silkscreen" in result["issues"][0]["cause"]
+    assert len(result["unconnected_items"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Board audits
+# ---------------------------------------------------------------------------
+
+
+def test_audit_decoupling_good_and_missing(tmp_path):
+    good = write_board(
+        tmp_path,
+        "good.kicad_pcb",
+        footprints=[
+            {
+                "ref": "U1",
+                "value": "MCU",
+                "lib_id": "Package_DIP:DIP-8",
+                "x": 10,
+                "y": 10,
+                "pads": [("1", "3V3"), ("8", "GND")],
+            },
+            {
+                "ref": "C1",
+                "value": "100n",
+                "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                "x": 11,
+                "y": 11,
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
+        ],
+    )
+    assert q.audit_decoupling(good)["verdict"] == "ok"
+    bare = write_board(
+        tmp_path,
+        footprints=[
+            {
+                "ref": "U1",
+                "value": "MCU",
+                "lib_id": "Package_DIP:DIP-8",
+                "x": 10,
+                "y": 10,
+                "pads": [("1", "3V3"), ("8", "GND")],
+            },
+        ],
+    )
+    result = q.audit_decoupling(bare)
+    assert result["verdict"] == "issues"
+    assert result["issues"][0] == {
+        "kind": "missing_decoupling",
+        "reference": "U1",
+        "net": "3V3",
+        "detail": "No capacitor on 3V3+GND near U1.",
+    }
+
+
+def test_audit_decoupling_too_far(tmp_path):
+    path = write_board(
+        tmp_path,
+        footprints=[
+            {
+                "ref": "U1",
+                "value": "MCU",
+                "lib_id": "Package_DIP:DIP-8",
+                "x": 5,
+                "y": 5,
+                "pads": [("1", "3V3"), ("8", "GND")],
+            },
+            {
+                "ref": "C1",
+                "value": "100n",
+                "lib_id": "Capacitor_SMD:C_0402_1005Metric",
+                "x": 20,
+                "y": 20,
+                "pads": [("1", "3V3"), ("2", "GND")],
+            },
+        ],
+    )
+    result = q.audit_decoupling(path)
+    assert result["issues"][0]["kind"] == "decoupling_too_far"
+    assert result["issues"][0]["distance_mm"] == pytest.approx(math.hypot(15, 15), abs=0.01)
+
+
+def test_audit_testpoints_flags_missing_coverage(tmp_path):
+    result = q.audit_testpoints(good_board(tmp_path))
+    kinds = {i["kind"] for i in result["issues"]}
+    assert "no_testpoints" in kinds and "power_net_without_testpoint" in kinds
+    assert result["testpoint_count"] == 0
+
+
+def test_audit_silkscreen_detects_text_on_pad(tmp_path):
+    # Reference text sits at the footprint origin, inside pad 1's bbox.
+    path = tmp_path / "silk.kicad_pcb"
+    path.write_text(
+        "(kicad_pcb (version 20241211)\n"
+        ' (footprint "Resistor_SMD:R_0603_1608Metric" (layer "F.Cu") (at 10 10)\n'
+        '  (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))\n'
+        '  (pad "1" smd rect (at 0 0) (size 1 0.5) (layers "F.Cu") (net 0 "A"))\n'
+        '  (pad "2" smd rect (at 2 0) (size 1 0.5) (layers "F.Cu") (net 0 "B"))))\n',
+        encoding="utf-8",
+    )
+    result = q.audit_silkscreen(path)
+    assert result["verdict"] == "issues"
+    assert result["issues"][0]["pad"] == "1"
+    assert q.audit_silkscreen(path, clearance_mm=0.0)["issues"]  # still on pad
+
+
+def test_summarize_copper_by_class_groups_nets(tmp_path):
+    path = write_board(
+        tmp_path,
+        footprints=[],
+        tracks=[
+            ((0, 0), (10, 0), 0.25, "F.Cu", "3V3"),
+            ((0, 1), (10, 1), 0.25, "F.Cu", "GND"),
+            ((0, 2), (4, 2), 0.2, "F.Cu", "CLK_P"),
+            ((0, 3), (4, 3), 0.2, "F.Cu", "CLK_N"),
+            ((0, 4), (2, 4), 0.2, "F.Cu", "DATA"),
+        ],
+    )
+    result = q.summarize_copper_by_class(path)
+    assert result["classes"]["power"]["nets"] == ["3V3"]
+    assert result["classes"]["differential"]["length_mm"] == pytest.approx(8)
+    assert result["classes"]["signal"]["nets"] == ["DATA"]
+
+
+def test_audit_unrouted_excludes_tracked_and_zoned(tmp_path):
+    path = write_board(
+        tmp_path,
+        footprints=[
+            {
+                "ref": "R1",
+                "value": "10k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 5,
+                "y": 5,
+                "pads": [("1", "DATA"), ("2", "GND")],
+            },
+            {
+                "ref": "R2",
+                "value": "1k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 10,
+                "y": 5,
+                "pads": [("1", "DATA"), ("2", "GND")],
+            },
+        ],
+        tracks=[((5, 5), (10, 5), 0.2, "F.Cu", "DATA")],
+        zones=1,
+    )
+    assert q.audit_unrouted(path)["verdict"] == "ok"  # DATA routed, GND zoned
+    unrouted = write_board(
+        tmp_path,
+        "u.kicad_pcb",
+        footprints=[
+            {
+                "ref": "R1",
+                "value": "10k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 5,
+                "y": 5,
+                "pads": [("1", "DATA"), ("2", "GND")],
+            },
+            {
+                "ref": "R2",
+                "value": "1k",
+                "lib_id": "Resistor_SMD:R_0603_1608Metric",
+                "x": 10,
+                "y": 5,
+                "pads": [("1", "DATA"), ("2", "GND")],
+            },
+        ],
+    )
+    result = q.audit_unrouted(unrouted)
+    assert {i["net"] for i in result["issues"]} == {"DATA", "GND"}
+
+
+# ---------------------------------------------------------------------------
+# Pattern instantiation + composite verdict
+# ---------------------------------------------------------------------------
+
+
+def test_plan_pattern_instantiation_maps_power_and_ground():
+    plan = q.plan_pattern_instantiation(
+        "i2c_bus", origin_x=100, origin_y=50, power_net="+5V", ground_net="GND"
+    )
+    assert plan["success"] is True and len(plan["components"]) == 2
+    assert plan["components"][0]["position"] == {"x": 100.0, "y": 50.0}
+    assert plan["components"][0]["nets"] == {"1": "SCL", "2": "+5V"}
+    assert plan["components"][1]["nets"] == {"1": "SDA", "2": "+5V"}
+    assert plan["unmapped_wiring"] == []
+    assert q.plan_pattern_instantiation("nope")["success"] is False
+    # Every pattern must produce a usable plan with no orphan wiring.
+    for name in q.list_patterns()["patterns"]:
+        p = q.plan_pattern_instantiation(name["name"])
+        assert p["success"] is True and not p["unmapped_wiring"], name
+
+
+def test_summarize_review_verdicts():
+    clean = {
+        "erc": {"ran": True, "errors": 0, "warnings": 0},
+        "drc": {"ran": True, "errors": 0, "warnings": 0},
+        "placement": {"ran": True, "score": 95},
+    }
+    assert q.summarize_review(clean)["verdict"] == "PASS"
+    assert q.summarize_review({**clean, "drc": {"ran": True, "errors": 1}})["verdict"] == "FAIL"
+    assert (
+        q.summarize_review({**clean, "drc": {"ran": True, "errors": 0, "warnings": 2}})["verdict"]
+        == "REVIEW"
+    )
+    assert q.summarize_review({"erc": {"ran": False}})["verdict"] == "INCOMPLETE"
+    # Definite error beats incomplete; placement < 80 is a fab error, review warning.
+    assert (
+        q.summarize_review({"erc": {"ran": True, "errors": 1}, "drc": {"ran": False}})["verdict"]
+        == "FAIL"
+    )
+    low = {"placement": {"ran": True, "score": 70}}
+    assert q.summarize_review(low, mode="review")["issues"][0]["severity"] == "warning"
+    assert q.summarize_review(low, mode="fab")["issues"][0]["severity"] == "error"

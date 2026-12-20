@@ -193,6 +193,99 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
   );
 
   server.tool(
+    "design_review",
+    "Composite, read-only design review in one call: ERC + DRC (diagnosed, with cause/fix hints), placement " +
+      "score, schematic/board sync, pin map, decoupling, testpoint and silkscreen audits, unrouted nets and " +
+      "copper-by-class. Verdict PASS / REVIEW / FAIL / INCOMPLETE — INCOMPLETE when a requested check could " +
+      "not run, never PASS on partial evidence. mode='fab' adds validate_for_manufacturing (and a BOM audit " +
+      "when bomPath is given) and applies the stricter placement gate. Never writes the design.",
+    {
+      boardPath: z.string(),
+      schematicPath: z.string().optional(),
+      bomPath: z.string().optional().describe("Fab mode only: BOM CSV to audit"),
+      mode: z.enum(["review", "fab"]).optional().describe("Default 'review'"),
+      runCliChecks: z.boolean().optional().describe("Default true: run kicad-cli ERC/DRC"),
+      quantity: z.number().int().positive().optional().describe("BOM quantity, default 1"),
+    },
+    async (args) => respond(await call("design_review", args)),
+  );
+
+  server.tool(
+    "explain_erc",
+    "Run kicad-cli ERC and explain every violation in plain language: likely cause, a concrete fix, and the " +
+      "reported location. Raw descriptions are preserved; unmatched violation types are listed in coverage. " +
+      "Read-only.",
+    { schematicPath: z.string(), limit: z.number().int().positive().optional().describe("Default 50") },
+    async (args) => respond(await call("explain_erc", args)),
+  );
+
+  server.tool(
+    "explain_drc",
+    "Run kicad-cli DRC and explain every violation in plain language: likely cause, a concrete fix, and the " +
+      "reported location (including unconnected items). Raw descriptions are preserved. Read-only.",
+    { boardPath: z.string(), limit: z.number().int().positive().optional().describe("Default 50") },
+    async (args) => respond(await call("explain_drc", args)),
+  );
+
+  server.tool(
+    "audit_decoupling",
+    "Board-file decoupling audit: every non-capacitor footprint on a power net must have a capacitor on the " +
+      "same net + ground within maxDistanceMm (default 5 mm). Reports missing and too-far cases per net. " +
+      "Board-only: capacitors not yet placed are invisible. Read-only.",
+    { boardPath: z.string(), maxDistanceMm: z.number().positive().optional().describe("Default 5") },
+    async (args) => respond(await call("audit_decoupling", args)),
+  );
+
+  server.tool(
+    "audit_testpoints",
+    "Testpoint coverage: flags boards with no TestPoint footprints and every power/GND net that has no " +
+      "testpoint. Detection is by footprint lib_id containing 'testpoint'. Read-only.",
+    { boardPath: z.string() },
+    async (args) => respond(await call("audit_testpoints", args)),
+  );
+
+  server.tool(
+    "audit_silkscreen",
+    "Silkscreen audit: flags silkscreen text anchors (fp_text and Reference/Value on *.SilkS) falling on a pad " +
+      "or within clearanceMm of one. Anchor-point test only — DRC silkscreen clearance is authoritative. Read-only.",
+    { boardPath: z.string(), clearanceMm: z.number().nonnegative().optional().describe("Default 0.25") },
+    async (args) => respond(await call("audit_silkscreen", args)),
+  );
+
+  server.tool(
+    "summarize_copper_by_class",
+    "Routed copper (segments only, no vias/zones) grouped by net class inferred from net names: " +
+      "power / ground / differential / clock / signal. Per class: nets, segment count, total length, " +
+      "average width, layers. Not the project's netclass definitions. Read-only.",
+    { boardPath: z.string() },
+    async (args) => respond(await call("summarize_copper_by_class", args)),
+  );
+
+  server.tool(
+    "audit_unrouted",
+    "Nets on at least minPads pads (default 2) with no routed segment and no zone pour. Single-pad nets " +
+      "(test points, NC) are below the threshold. Read-only.",
+    { boardPath: z.string(), minPads: z.number().int().min(1).optional().describe("Default 2") },
+    async (args) => respond(await call("audit_unrouted", args)),
+  );
+
+  server.tool(
+    "plan_pattern_instantiation",
+    "Turn a circuit pattern into a concrete batch_add_and_connect plan: components with lib_id, value, " +
+      "footprint, grid position, and a pin->net map. power/ground tokens map to powerNet/groundNet; other " +
+      "net names are used verbatim — confirm them before applying. Read-only; it does not write the schematic.",
+    {
+      pattern: z.string(),
+      originX: z.number().optional().describe("Default 0"),
+      originY: z.number().optional().describe("Default 0"),
+      spacingMm: z.number().positive().optional().describe("Default 10"),
+      powerNet: z.string().optional().describe("Default '+3V3'"),
+      groundNet: z.string().optional().describe("Default 'GND'"),
+    },
+    async (args) => respond(await call("plan_pattern_instantiation", args)),
+  );
+
+  server.tool(
     "parse_ltspice_raw",
     "Parse an LTspice binary .raw file: variables and per-vector first/last/min/max/samples summary.",
     { rawPath: z.string() },
