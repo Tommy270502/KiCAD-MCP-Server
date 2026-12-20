@@ -5,8 +5,8 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 296
-**Tools indexed for keyword discovery:** 296 in 22 categories
+**Tools registered on the server:** 329
+**Tools indexed for keyword discovery:** 329 in 30 categories
 **Last updated:** 2026-12-20
 
 ## How to read this document
@@ -493,6 +493,20 @@ _Source: `src/tools/router.ts`_
 
 ---
 
+## board-ops.ts (5 tools)
+
+_Source: `src/tools/board-ops.ts`_
+
+| Tool                | Description                                                                                                                                        | Discovery   |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `ripup_net`         | Remove saved-board copper on a net: every top-level track segment on the net (optionally restricted to listed layers) and, unless...               | `board_ops` |
+| `resize_net_traces` | Rewrite the (width ...) value inside matching top-level segment nodes on a net (optionally restricted to layers) in the saved .kicad_pcb file.     | `board_ops` |
+| `remove_zone`       | Remove matching top-level (zone ...) nodes from the saved .kicad_pcb file.                                                                         | `board_ops` |
+| `route_polyline`    | Insert straight top-level track segments between consecutive points on one layer and net in the saved .kicad_pcb file.                             | `board_ops` |
+| `board_inventory`   | Read-only compact inventory of a saved .kicad_pcb file: Edge.Cuts outline bounding box (and area when closed rect/polygon), footprint count and... | `board_ops` |
+
+---
+
 ## digikey-api.ts (3 tools)
 
 _Source: `src/tools/digikey-api.ts`_
@@ -523,6 +537,43 @@ _Source: `src/tools/gui-driver.ts`_
 | `kicad_gui_click_atspi`        | Backend B: activate the first accessible node matching `name` (and optional role) via do_action.                              | `gui-driver` |
 | `install_gui_driver`           | Deploy the in-KiCad GUI-driver helper plugin into the user's KiCad plugin tree (opt-in).                                      | `gui-driver` |
 | `uninstall_gui_driver`         | Remove the in-KiCad GUI-driver helper plugin from the user's KiCad plugin tree (the mirror of install_gui_driver).            | `gui-driver` |
+
+---
+
+## libcheck.ts (3 tools)
+
+_Source: `src/tools/libcheck.ts`_
+
+| Tool                   | Description                                                                                                                                           | Discovery  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `audit_stackup`        | Read-only stackup audit of a saved .kicad_pcb: copper layers table, (setup (stackup ...)) rows with thicknesses, board thickness from (general...     | `libcheck` |
+| `audit_library_tables` | Read-only library-table audit: project fp-lib-table/sym-lib-table plus global tables under ~/.config/kicad/_/, expands ${KICAD_\_DIR}, ${KIPRJMOD}... | `libcheck` |
+| `validate_board_file`  | Read-only structural validation of a saved .kicad_pcb S-expression: required top-level forms, layer names against the layers table, segment widths... | `libcheck` |
+
+---
+
+## manufacturing.ts (3 tools)
+
+_Source: `src/tools/manufacturing.ts`_
+
+| Tool                       | Description                                                                                                                                            | Discovery       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
+| `export_fab_bundle`        | Generate a fabrication/assembly output bundle into outputDir with kicad-cli: Gerbers (X2 default), Gerber drill files (plus drill map when the...      | `manufacturing` |
+| `verify_fab_package`       | Read-only verification of a fabrication package directory: classifies Gerbers/drill/position files, checks required classes (copper/edge/drill =...    | `manufacturing` |
+| `export_assembly_drawings` | Export per-side assembly/fabrication drawings (SVG or PDF) into outputDir with kicad-cli, using silkscreen, mask, fab, courtyard and Edge.Cuts layers. | `manufacturing` |
+
+---
+
+## netclass.ts (4 tools)
+
+_Source: `src/tools/netclass.ts`_
+
+| Tool                      | Description                                                                                                                                       | Discovery  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `list_netclasses`         | List netclass definitions and pattern memberships from a project's .kicad_pro (net_settings.classes / netclass_patterns).                         | `netclass` |
+| `set_netclass`            | Create or update a netclass definition in the project's .kicad_pro.                                                                               | `netclass` |
+| `set_netclass_pattern`    | Add or remove an exact netclass membership pattern in net_settings.netclass_patterns of the project's .kicad_pro.                                 | `netclass` |
+| `audit_netclass_coverage` | Audit netclass coverage from a project's .kicad_pro, optionally against real board nets parsed from boardPath: per-class nets, unassigned nets... | `netclass` |
 
 ---
 
@@ -567,6 +618,47 @@ _Source: `src/tools/quality.ts`_
 
 ---
 
+## remediate.ts (3 tools)
+
+_Source: `src/tools/remediate.ts`_
+
+| Tool                         | Description                                                                                                                                          | Discovery   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `add_fiducials`              | Saved-board DRC remediation helper: embed fiducial footprints (default Fiducial_1mm_Mask2mm from the installed KiCad library) into the .kicad_pcb.   | `remediate` |
+| `mirror_back_side_text`      | Saved-board DRC remediation helper: add 'mirror' to effects/justify of back-layer text (top-level gr_text and footprint fp_text/property on B.Cu,... | `remediate` |
+| `auto_place_footprint_texts` | Saved-board silkscreen remediation helper: move Reference/Value silk text anchors that sit on a pad to the first clear candidate...                  | `remediate` |
+
+---
+
+## safety.ts (5 tools)
+
+_Source: `src/tools/safety.ts`_
+
+| Tool                   | Description                                                                                                                                            | Discovery |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
+| `get_safety_policy`    | Read the project safety policy sidecar (.kicad-mcp/safety.json) over built-in defaults: autoSnapshot and blockWritesWhileLocked.                       | `safety`  |
+| `set_safety_policy`    | Merge an update into <projectPath>/.kicad-mcp/safety.json (sidecar only; never touches design files).                                                  | `safety`  |
+| `list_snapshots`       | List project snapshot directories under <projectPath>/snapshots, newest first by mtime: name, path, ISO mtime, autogenerated flag (auto*before*\*),... | `safety`  |
+| `undo_last_mutation`   | Restore the newest snapshot under <projectPath>/snapshots (or an explicit snapshotPath) using the same restore logic as restore_snapshot.              | `safety`  |
+| `get_session_controls` | Report effective session controls from the server environment: KICAD_MCP_OPERATING_MODE (raw and parsed; unknown values fail closed to readonly),...   | `safety`  |
+
+---
+
+## schematic-net.ts (6 tools)
+
+_Source: `src/tools/schematic-net.ts`_
+
+| Tool                   | Description                                                                                                                                           | Discovery       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `add_bus`              | Add a bus as one KiCad (bus ...) node per consecutive pair of points (KiCad stores wires/buses as separate two-point nodes).                          | `schematic_net` |
+| `add_bus_entry`        | Add a bus entry (at x y) (size sizeX sizeY) to a .kicad_sch file.                                                                                     | `schematic_net` |
+| `delete_bus`           | Delete exactly one bus segment whose stored endpoints match start/end in either order within toleranceMm (default 0.5).                               | `schematic_net` |
+| `list_buses`           | List bus segments (start/end/lengthMm), bus entries (at/size), parsed bus_alias definitions, and bus-vector-style labels (names containing '[' and... | `schematic_net` |
+| `add_junction`         | Add a junction at (x, y) in a .kicad_sch file.                                                                                                        | `schematic_net` |
+| `rename_schematic_net` | Rename the quoted name of matching top-level label/global_label/hierarchical_label nodes (S-expression aware; other file content is preserved).       | `schematic_net` |
+
+---
+
 ## toolboxes.ts (3 tools)
 
 _Source: `src/tools/toolboxes.ts`_
@@ -576,6 +668,19 @@ _Source: `src/tools/toolboxes.ts`_
 | `list_toolboxes` | List the toolboxes: groups of related KiCad tools, each with a description, its tools, and whether it is open. | Discovery |
 | `open_toolbox`   | Open one or more toolboxes (see list_toolboxes) to add their tools to your tool list.                          | Discovery |
 | `close_toolbox`  | Close one or more toolboxes to remove their tools from your tool list and free context.                        | Discovery |
+
+---
+
+## verification.ts (4 tools)
+
+_Source: `src/tools/verification.ts`_
+
+| Tool                         | Description                                                                                                                                          | Discovery      |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `verify_netlist_consistency` | Cross-file verification: export the schematic netlist with kicad-cli (in a temp dir, read-only) and compare references, pin/pad number sets and...   | `verification` |
+| `audit_fab_rules`            | File-based DFM audit of a saved board against explicit, overridable prototype fab thresholds: minimum track width, via drill, via annular ring,...   | `verification` |
+| `audit_trace_current`        | Compare routed minimum segment width per net against the IPC-2221 curve fit used by calculate_trace_width (reused directly, safety factor applied... | `verification` |
+| `verify_bom_coverage`        | Compare a BOM CSV's reference designators against board footprint references: missing_from_bom, missing_from_board, duplicate designators,...        | `verification` |
 
 ---
 
@@ -607,15 +712,23 @@ _Source: `src/tools/toolboxes.ts`_
 | `pcb-import.ts`          | PCB Import                             | 1       |
 | `ui.ts`                  | KiCad UI and Backend                   | 3       |
 | `router.ts`              | Tool Discovery                         | 3       |
+| `board-ops.ts`           | board-ops.ts                           | 5       |
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
+| `libcheck.ts`            | libcheck.ts                            | 3       |
+| `manufacturing.ts`       | manufacturing.ts                       | 3       |
+| `netclass.ts`            | netclass.ts                            | 4       |
 | `quality.ts`             | quality.ts                             | 32      |
+| `remediate.ts`           | remediate.ts                           | 3       |
+| `safety.ts`              | safety.ts                              | 5       |
+| `schematic-net.ts`       | schematic-net.ts                       | 6       |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **296** |
+| `verification.ts`        | verification.ts                        | 4       |
+| **Total**                |                                        | **329** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 296 of the 296 registered tools.
+These are the categories `search_tools` searches. They cover 329 of the 329 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -635,12 +748,20 @@ These are the categories `search_tools` searches. They cover 296 of the 296 regi
 | `variants`                 | 5             |
 | `validation`               | 2             |
 | `quality`                  | 32            |
+| `verification`             | 4             |
 | `footprint`                | 6             |
 | `import`                   | 2             |
 | `jlcpcb`                   | 7             |
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **296**       |
+| `schematic_net`            | 6             |
+| `board_ops`                | 5             |
+| `manufacturing`            | 3             |
+| `safety`                   | 5             |
+| `netclass`                 | 4             |
+| `libcheck`                 | 3             |
+| `remediate`                | 3             |
+| **Indexed total**          | **329**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **296**       |
+| **Registered total**       | **329**       |

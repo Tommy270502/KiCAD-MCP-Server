@@ -82,7 +82,7 @@ export function registerBoardOpsTools(server: McpServer, callKicadScript: Functi
         .array(
           z.union([
             z.object({ x: z.number(), y: z.number() }),
-            z.tuple([z.number(), z.number()]),
+            z.array(z.number()).length(2),
           ]),
         )
         .describe("Polyline points in mm, as {x, y} or [x, y]; at least 2, no zero-length steps"),

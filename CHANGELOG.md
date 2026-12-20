@@ -6,6 +6,38 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **AI hardware-engineering toolkit expansion (33 new tools, 8 categories).**
+  - `schematic_net`: `add_bus`, `add_bus_entry`, `delete_bus`, `list_buses`,
+    `add_junction`, `rename_schematic_net` — bus/junction authoring and
+    label-aware net rename on `.kicad_sch` files.
+  - `board_ops`: `ripup_net`, `resize_net_traces`, `remove_zone`,
+    `route_polyline`, `board_inventory` — saved-board copper maintenance with
+    dry-run preview, lock-file refusal and byte-preserving edits.
+  - `verification`: `verify_netlist_consistency`, `audit_fab_rules`,
+    `audit_trace_current`, `verify_bom_coverage` — read-only cross-checks with
+    explicit `coverage` limits; `audit_fab_rules` profiles are conservative,
+    overridable starting assumptions, not authoritative vendor specs.
+  - `manufacturing`: `export_fab_bundle`, `verify_fab_package`,
+    `export_assembly_drawings` — Gerber/drill/position/BOM bundle with SHA-256
+    manifest and optional zip, read-only package verdict, per-side assembly
+    drawings; never uploads anything.
+  - `safety`: `get_safety_policy`, `set_safety_policy`, `list_snapshots`,
+    `undo_last_mutation`, `get_session_controls` — `.kicad-mcp/safety.json`
+    sidecar (`autoSnapshot`, `blockWritesWhileLocked`) enforced in the command
+    dispatcher alongside the existing `KICAD_MCP_AUTO_SNAPSHOT` env hook.
+  - `netclass`: `list_netclasses`, `set_netclass`, `set_netclass_pattern`,
+    `audit_netclass_coverage` — direct `.kicad_pro` JSON netclass management
+    (preserving unrelated keys) and pattern-resolution coverage audit.
+  - `libcheck`: `audit_stackup`, `audit_library_tables`,
+    `validate_board_file` — read-only stackup, library-table and board S-expr
+    structure audits.
+  - `remediate`: `add_fiducials`, `mirror_back_side_text`,
+    `auto_place_footprint_texts` — saved-board DRC remediation helpers with
+    dry-run and explicit heuristic coverage notes.
+- **Guard classification and tests** for every new tool across
+  `READ_ONLY_TOOLS` / `EXPORT_TOOLS`, open-schematic and live-board IPC guard
+  sets, registry categories and generated tool inventory.
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.

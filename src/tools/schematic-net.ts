@@ -9,7 +9,7 @@ function respond(result: unknown) {
 
 const pointSchema = z.union([
   z.object({ x: z.number(), y: z.number() }),
-  z.tuple([z.number(), z.number()]),
+  z.array(z.number()).length(2),
 ]);
 
 export function registerSchematicNetTools(server: McpServer, callKicadScript: Function) {

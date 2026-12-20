@@ -54,13 +54,17 @@ The [Model Context Protocol](https://modelcontextprotocol.io/) is an open standa
 
 **Key Capabilities:**
 
-- 296 tools registered, every one of them indexed for keyword discovery
-- 296 tools across 22 categories with JSON Schema validation
+- 329 tools registered, every one of them indexed for keyword discovery
+- 329 tools across 30 categories with JSON Schema validation
 - Keyword tool discovery via `search_tools` / `get_category_tools`
 - Optional toolboxes: start with a 37-tool core and open the rest by category,
   to save context and stay under client tool limits
 - 23 dynamic resources exposing project state
-- Complete schematic workflow with 65 tools (authoring, batch edits, hierarchy, layout) and dynamic symbol loading (~10,000 symbols)
+- Complete schematic workflow with 71 tools (authoring incl. buses/junctions/net rename, batch edits, hierarchy, layout) and dynamic symbol loading (~10,000 symbols)
+- Verification and DFM audits: schematic↔board netlist consistency, fab-rule checks, trace current capacity, BOM coverage, stackup/library/board-structure validation
+- Manufacturing output: fab bundle export with manifest hashes, package verification, assembly drawings
+- Saved-board layout maintenance and remediation: net rip-up/resize, zone removal, polyline routing, fiducials, back-text mirroring, silkscreen text placement
+- Safety controls: operating modes (readonly/manufacturing), project safety policy, snapshot list/undo, pre-flight readiness checks
 - Freerouting autorouter integration (Java, Docker, or Podman)
 - Custom footprint and symbol creation tools
 - JLCPCB parts integration with 2.5M+ component catalog and local library search
