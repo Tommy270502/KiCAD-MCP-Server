@@ -181,6 +181,12 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   "score_placement",
   "summarize_copper_by_class",
   "validate_for_manufacturing",
+  // Cross-file verification / fab audits (python/commands/verification_handlers.py):
+  // read-only; the netlist export and all analysis stay in temp dirs/memory.
+  "audit_fab_rules",
+  "audit_trace_current",
+  "verify_bom_coverage",
+  "verify_netlist_consistency",
 ]);
 
 /** Export tools: produce output files from the design without changing it. */

@@ -21,4 +21,5 @@ export { registerFreeroutingTools } from "./freerouting.js";
 export { registerPartsRegistryTools } from "./parts-registry.js";
 export { registerValidationTools } from "./validation.js";
 export { registerQualityTools } from "./quality.js";
+export { registerVerificationTools } from "./verification.js";
 export { registerDigiKeyApiTools } from "./digikey-api.js";
