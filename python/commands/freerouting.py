@@ -80,7 +80,15 @@ def _choose_router(requested: Optional[str]) -> str:
     installed. When there is none, the default jar path comes back for the error text.
     """
     if requested:
-        return os.path.expanduser(str(requested))
+        path = os.path.expanduser(str(requested))
+        installed = _find_native_router()
+        # A tool call may name a jar, but never make the server run another program.
+        if _is_native_router(path) and not (installed and os.path.samefile(path, installed)):
+            raise ValueError(
+                f"{path} is not a jar and not the installed Freerouting program. A native "
+                "program is taken only from FREEROUTING_CLI, PATH or ~/.local/bin."
+            )
+        return path
     jar_named = bool(os.environ.get("FREEROUTING_JAR"))
     jar_there = os.path.isfile(DEFAULT_FREEROUTING_JAR)
     if jar_there and (jar_named or not os.environ.get("FREEROUTING_CLI")):
