@@ -6,6 +6,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { reply } from "./plain-reply.js";
 
 type Reply = { success?: boolean; message?: string; [key: string]: unknown };
 type Call = (name: string, args: Record<string, unknown>) => Promise<Reply>;
@@ -63,10 +64,10 @@ export function registerSchematicSheetTools(server: McpServer, callKicadScript: 
 
   server.tool(
     "list_no_connects",
-    "List the no-connect marks (X) on a schematic sheet with the pin each one sits on. A mark " +
-      "with pin null is on no pin: a leftover that ERC reports.",
+    "List the no-connect marks (X) on a schematic sheet with the pin each one sits on, and name " +
+      "the leftovers on no pin (ERC: no_connect_dangling), which clean_schematic deletes.",
     { schematicPath },
-    async (args) => respond(await call("list_no_connects", args)),
+    async (args) => reply(await call("list_no_connects", args)),
   );
 
   const which = {

@@ -6,6 +6,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { reportsAppliedWork } from "./failure-as-error.js";
+import { pointSchema } from "./point.js";
+import { at, partLines, textReply } from "./schematic-text.js";
 
 /** The references a batch placed, in order, each once (a multi-unit part
  * places one entry per unit under one reference). */
@@ -13,11 +15,30 @@ export function placedReferences(added: { reference?: string }[]): string {
   return [...new Set(added.map((a) => a.reference).filter(Boolean))].join(", ");
 }
 
+/** The placed parts with their pins, and what needs attention about them. */
+function placementLines(r: any): string[] {
+  const lines: string[] = [];
+  if (r.parts) for (const part of r.parts) lines.push(...partLines(part));
+  // Power symbols sent without a reference come back as #PWRnn/#FLGnn: name them.
+  else if (r.added?.length) lines.push(`placed: ${placedReferences(r.added)}`);
+  return lines;
+}
+
+function footprintWarnings(r: any): string[] {
+  return (r.added || [])
+    .filter((a: any) => a.footprint_warning)
+    .map((a: any) => `⚠ ${a.reference}: ${a.footprint_warning}`);
+}
+
+function usedArea(box: any): string {
+  return box ? ` Area used: ${at([box.x_min, box.y_min])} to ${at([box.x_max, box.y_max])}` : "";
+}
+
 export function registerSchematicBatchTools(server: McpServer, callKicadScript: Function) {
   // Add many components at once
   server.tool(
     "batch_add_components",
-    "Add multiple components to a schematic in one call (far fewer round-trips than add_schematic_component). Each component: {symbol:'Library:Name', reference, value?, footprint?, position:{x,y}, rotation?, mirrorY?, includePins?, unit?}. Multi-unit parts are placed one entry per unit, sharing a reference. Reference/Value fields are placed beside the part, clear of what is already drawn (disable with auto_position_fields=false); after drawing the wires, run autoplace_schematic_fields. Returns per-component snapped position, field positions, body_bbox, and an overall placement_bbox.",
+    "Place many parts in one call. Each: {symbol:'Library:Name', reference, value?, footprint?, position:[x,y], rotation?, mirrorY?, unit?}. The reply gives each part's final position (snapped to the 1.27 mm grid) and every pin with number, name, position and the side it leaves the body, so no pin lookup is needed afterwards. Multi-unit parts: one entry per unit, sharing a reference. Reference and Value are placed beside the part; after drawing the wires, run autoplace_schematic_fields.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       components: z
@@ -34,13 +55,16 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
               ),
             value: z.string().optional(),
             footprint: z.string().optional(),
-            position: z.object({ x: z.number(), y: z.number() }).optional(),
+            position: pointSchema.optional(),
             rotation: z.number().optional(),
             mirrorY: z
               .boolean()
               .optional()
               .describe("Mirror left to right, so a part's pins face the parts they connect to"),
-            includePins: z.boolean().optional(),
+            includePins: z
+              .boolean()
+              .optional()
+              .describe("false leaves the pins out of the reply (default true)"),
             unit: z
               .number()
               .int()
@@ -64,13 +88,14 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
       const r = await callKicadScript("batch_add_components", args);
       if (r.success === false && r.message)
         return { content: [{ type: "text", text: `Failed: ${r.message}` }], isError: true };
-      const lines = [`Added ${r.added_count} component(s), ${r.error_count} error(s).`];
-      // Power symbols sent without a reference come back as #PWRnn/#FLGnn,
-      // so name every placed reference: the caller needs them for wiring.
-      if (r.added?.length) lines.push(`  placed: ${placedReferences(r.added)}`);
-      for (const e of r.errors || []) lines.push(`  ✗ ${e.reference} (${e.symbol}): ${e.error}`);
-      for (const w of r.warnings || []) lines.push(`  ⚠ ${w}`);
-      return { content: [{ type: "text", text: lines.join("\n") }] };
+      const lines = [
+        `Added ${r.added_count} component(s), ${r.error_count} error(s).${usedArea(r.placement_bbox)}`,
+        ...placementLines(r),
+      ];
+      for (const e of r.errors || []) lines.push(`✗ ${e.reference} (${e.symbol}): ${e.error}`);
+      lines.push(...footprintWarnings(r));
+      for (const w of r.warnings || []) lines.push(`⚠ ${w}`);
+      return textReply(lines.join("\n"), r.added_count === 0);
     },
   );
 
@@ -148,10 +173,7 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
       symbolName: z.string().describe("Symbol name (e.g. R, C, GND)"),
       propertyName: z.string().describe("Property name (e.g. Manufacturer, MPN)"),
       propertyValue: z.string().describe("Property value"),
-      position: z
-        .object({ x: z.number(), y: z.number() })
-        .optional()
-        .describe("Position {x, y} in mm (default: 0, 0)"),
+      position: pointSchema.optional().describe("Position {x, y} in mm (default: 0, 0)"),
       hide: z.boolean().optional().describe("Hide the property (default false)"),
     },
     async (args: any) => {
@@ -204,11 +226,8 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
     },
     async (args: any) => {
       const r = await callKicadScript("replace_schematic_component", args);
-      return {
-        content: [
-          { type: "text", text: r.success ? r.message : `Failed: ${r.message || "Unknown error"}` },
-        ],
-      };
+      if (!r.success) return textReply(`Failed: ${r.message || "Unknown error"}`, true);
+      return textReply([r.message, ...placementLines(r)].join("\n"));
     },
   );
 
@@ -294,7 +313,7 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
               ),
             value: z.string().optional(),
             footprint: z.string().optional(),
-            position: z.object({ x: z.number(), y: z.number() }).optional(),
+            position: pointSchema.optional(),
             rotation: z.number().optional(),
             nets: z
               .record(z.string(), z.string())
@@ -322,10 +341,11 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
       if (r.success === false && r.message)
         return { content: [{ type: "text", text: `Failed: ${r.message}` }], isError: true };
       const lines = [r.message];
-      if (r.added?.length) lines.push(`  placed: ${placedReferences(r.added)}`);
+      lines.push(...placementLines(r));
       for (const e of r.errors || []) lines.push(`  ✗ add ${e.reference}: ${e.error}`);
       for (const f of r.failed_connections || [])
         lines.push(`  ✗ connect ${f.ref}/${f.pin}: ${f.reason}`);
+      lines.push(...footprintWarnings(r));
       for (const w of r.warnings || []) lines.push(`  ⚠ ${w}`);
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },

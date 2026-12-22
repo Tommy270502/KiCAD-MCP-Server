@@ -6,6 +6,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { autorouteText, boardReply } from "./board-text.js";
 
 export function registerFreeroutingTools(server: McpServer, callKicadScript: Function) {
   // Full autoroute: export DSN -> run Freerouting -> import SES
@@ -19,14 +20,14 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
   // unrouted count to zero.
   server.tool(
     "autoroute",
-    "Run Freerouting autorouter on the current PCB. Exports to Specctra DSN, runs Freerouting CLI, and imports the routed SES result. Requires freerouting.jar and the Java version it was built for (21+; Freerouting 2.4.x needs 25), or Docker/Podman (see check_freerouting). Set `attempts` > 1 to run best-of-N: Freerouting is invoked multiple times with varied `--max-passes`, each result is scored by (nets_routed * 1000 + segments, +50000 bonus when every `targetNets` entry routed), and the winning SES is imported. Single-attempt behaviour is unchanged when `attempts` is omitted.",
+    "Route the open connections with Freerouting and save the board. Locked tracks stay. Uses a native freerouting program or a jar with Java or Docker; check_freerouting says which. `attempts` > 1 keeps the best of N runs, `targetNets` must be among its routed nets. Reply: nets routed, unrouted connections by name (U1.13 to J1.A7 USB_D-), tracks, length, vias, seconds, DRC counts.",
     {
       boardPath: z.string().optional().describe("Path to .kicad_pcb file (default: current board)"),
       freeroutingJar: z
         .string()
         .optional()
         .describe(
-          "Path to freerouting.jar (default: ~/.kicad-mcp/freerouting.jar or FREEROUTING_JAR env)",
+          "Path to freerouting.jar or a native freerouting program. Default: FREEROUTING_JAR, FREEROUTING_CLI, ~/.kicad-mcp/freerouting.jar, then freerouting on PATH or in ~/.local/bin",
         ),
       maxPasses: z
         .number()
@@ -120,14 +121,7 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
     },
     async (args: any) => {
       const result = await callKicadScript("autoroute", args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-      };
+      return boardReply(result, autorouteText);
     },
   );
 
@@ -179,20 +173,13 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
   // Check Freerouting dependencies
   server.tool(
     "check_freerouting",
-    "Check if Java and Freerouting JAR are available on the system. Run this before autoroute to verify prerequisites.",
+    "Say in one line which Freerouting autoroute will use, or what is missing.",
     {
-      freeroutingJar: z.string().optional().describe("Path to freerouting.jar to check"),
+      freeroutingJar: z.string().optional().describe("Path to the jar or program to check"),
     },
     async (args: any) => {
       const result = await callKicadScript("check_freerouting", args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-      };
+      return boardReply(result);
     },
   );
 }

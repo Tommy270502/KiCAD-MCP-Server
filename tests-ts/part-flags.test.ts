@@ -49,11 +49,12 @@ describe("a part's flags", () => {
       reference: "C3",
       position: { x: 1, y: 2, angle: 0 },
       fields: {},
-      flags: { inBom: true, dnp: true },
+      flags: { inBom: false, onBoard: true, dnp: true },
     });
-    expect(await run({ schematicPath: "s.kicad_sch", reference: "C3" })).toContain(
-      "\nFlags: inBom=true, dnp=true",
-    );
+    const text = await run({ schematicPath: "s.kicad_sch", reference: "C3" });
+    // onBoard=true is KiCad's default: only what differs is worth a word.
+    expect(text).toContain("\nFlags: inBom=false, dnp=true");
+    expect(text).not.toContain("onBoard");
   });
 });
 

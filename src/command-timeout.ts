@@ -40,6 +40,9 @@ export const LONG_RUNNING_COMMANDS = [
   // batch abandoned mid-write left a .kicad_sch that no longer loaded.
   "batch_add_components",
   "batch_connect",
+  "wire_nets",
+  "unwire_nets",
+  "check_nets",
   "batch_add_and_connect",
   "batch_add_no_connects",
   "batch_edit_schematic_components",
@@ -57,6 +60,13 @@ export const LONG_RUNNING_COMMANDS = [
   // (budget 480 s in python/commands/routing.py). Cut off at 30 s, the worker
   // was restarted with the vias already added and the call reported as failed.
   "add_gnd_stitching_vias",
+  // Two kicad-cli netlist exports and one edit per part when it writes.
+  "source_schematic_parts",
+  // Search for free spots; the time grows with the board and its parts.
+  "suggest_placement",
+  "place_parts",
+  "setup_board",
+  "refill_zones",
 ] as const;
 
 /**

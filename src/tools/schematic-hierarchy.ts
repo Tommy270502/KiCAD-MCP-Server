@@ -3,6 +3,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { reply } from "./plain-reply.js";
 
 export function registerSchematicHierarchyTools(server: McpServer, callKicadScript: Function) {
   // Link an existing sub-sheet into a parent
@@ -16,7 +17,9 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
       position: z
         .object({ x: z.number(), y: z.number() })
         .optional()
-        .describe("Top-left of the sheet box in mm (default 50,50)"),
+        .describe(
+          "Top-left of the sheet box in mm (default 50.8,50.8); snapped to the 1.27 mm grid",
+        ),
       size: z
         .object({ width: z.number(), height: z.number() })
         .optional()
@@ -24,13 +27,12 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
     },
     async (args: any) => {
       const r = await callKicadScript("add_hierarchical_sheet", args);
-      if (!r.success)
-        return { content: [{ type: "text", text: `Failed: ${r.message || "Unknown error"}` }] };
+      if (!r.success) return reply(r);
       return {
         content: [
           {
             type: "text",
-            text: `Added sheet '${r.sheet_name}' -> ${r.subsheet_path} (page ${r.page})`,
+            text: `Added sheet '${r.sheet_name}' -> ${r.subsheet_path} (page ${r.page}), corner (${r.position.x}, ${r.position.y}), size ${r.size.width} x ${r.size.height} mm`,
           },
         ],
       };
@@ -54,8 +56,7 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
     },
     async (args: any) => {
       const r = await callKicadScript("remove_hierarchical_sheet", args);
-      if (!r.success)
-        return { content: [{ type: "text", text: `Failed: ${r.message || "Unknown error"}` }] };
+      if (!r.success) return reply(r);
       return { content: [{ type: "text", text: r.message }] };
     },
   );
@@ -79,8 +80,7 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
     },
     async (args: any) => {
       const r = await callKicadScript("set_sheet_property", args);
-      if (!r.success)
-        return { content: [{ type: "text", text: `Failed: ${r.message || "Unknown error"}` }] };
+      if (!r.success) return reply(r);
       return { content: [{ type: "text", text: r.message }] };
     },
   );
@@ -96,8 +96,7 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
     },
     async (args: any) => {
       const r = await callKicadScript("get_sheet_properties", args);
-      if (!r.success)
-        return { content: [{ type: "text", text: `Failed: ${r.message || "Unknown error"}` }] };
+      if (!r.success) return reply(r);
       return {
         content: [{ type: "text", text: JSON.stringify(r.sheets, null, 2) }],
       };
@@ -107,7 +106,7 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
   // Create a sub-sheet file AND link it in one call
   server.tool(
     "create_hierarchical_subsheet",
-    "Create a new sub-sheet .kicad_sch file and link it into a parent schematic in a single call (create_schematic + add_hierarchical_sheet). The fastest way to grow a hierarchical design.",
+    "Create a new sub-sheet .kicad_sch file and link it into a parent schematic in a single call (create_schematic + add_hierarchical_sheet), with the parent's paper, company, revision and date. The block snaps to the 1.27 mm grid; the reply gives its final frame. sync_sheet_pins adds the pins later.",
     {
       parentSchematicPath: z.string().describe("Path to the parent .kicad_sch"),
       subsheetPath: z.string().describe("Path for the new sub-sheet .kicad_sch to create"),
@@ -121,11 +120,7 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
     },
     async (args: any) => {
       const r = await callKicadScript("create_hierarchical_subsheet", args);
-      return {
-        content: [
-          { type: "text", text: r.success ? r.message : `Failed: ${r.message || "Unknown error"}` },
-        ],
-      };
+      return reply(r);
     },
   );
 }

@@ -54,8 +54,8 @@ The [Model Context Protocol](https://modelcontextprotocol.io/) is an open standa
 
 **Key Capabilities:**
 
-- 336 tools registered, every one of them indexed for keyword discovery
-- 336 tools across 30 categories with JSON Schema validation
+- 350 tools registered, every one of them indexed for keyword discovery
+- 350 tools across 30 categories with JSON Schema validation
 - Keyword tool discovery via `search_tools` / `get_category_tools`
 - Optional toolboxes: start with a 37-tool core and open the rest by category,
   to save context and stay under client tool limits

@@ -17,6 +17,7 @@ from commands.add_symbol_property import (
     _indent_at,
     _splice_child,
 )
+from utils.points import as_point
 from utils.sexpr_format import escape_sexpr_string, match_paren, paren_delta, prettify
 
 
@@ -63,7 +64,7 @@ def add_library_symbol_property(params: dict[str, Any]) -> dict[str, Any]:
     symbol_name = params["symbolName"]
     prop_name = params["propertyName"]
     prop_value = params["propertyValue"]
-    pos = params.get("position")
+    pos = as_point(params.get("position"))
     hide = bool(params.get("hide", False))
 
     if not schematic_path.exists():

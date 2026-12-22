@@ -399,7 +399,7 @@ class TestAutoroute:
         assert result["success"] is True
         assert result["mode"] == "docker"
         # Verify a container runtime was invoked
-        call_args = mock_run.call_args[0][0]
+        call_args = mock_run.call_args_list[0][0][0]  # later calls run DRC
         assert "run" in call_args
         assert "--rm" in call_args
 

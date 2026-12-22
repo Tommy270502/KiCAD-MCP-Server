@@ -42,34 +42,9 @@ def _delete(path: Path, start: List[float], end: List[float]) -> Dict[str, Any]:
     )
 
 
-def test_a_split_run_is_not_deleted_and_the_reply_lists_both_segments(tmp_path):
+def test_a_run_split_at_a_junction_is_deleted_as_a_whole(tmp_path):
     path = _schematic(tmp_path, [_wire(0, 0, 10.16, 0, 1), _wire(10.16, 0, 20.32, 0, 2)])
-    before = path.read_bytes()
-
-    result = _delete(path, [0, 0], [20.32, 0])
-
-    assert result["success"] is False
-    assert path.read_bytes() == before
-    assert result["wiresAtStart"] == [
-        {"start": {"x": 0.0, "y": 0.0}, "end": {"x": 10.16, "y": 0.0}, "at": "start"}
-    ]
-    assert result["wiresAtEnd"] == [
-        {"start": {"x": 10.16, "y": 0.0}, "end": {"x": 20.32, "y": 0.0}, "at": "end"}
-    ]
-    message = result["message"]
-    assert "one wire segment" in message and "0.5 mm" in message
-    assert "(0, 0) -> (10.16, 0)" in message
-    assert "(10.16, 0) -> (20.32, 0)" in message
-
-
-def test_each_segment_of_the_listed_run_then_deletes(tmp_path):
-    path = _schematic(tmp_path, [_wire(0, 0, 10.16, 0, 1), _wire(10.16, 0, 20.32, 0, 2)])
-    miss = _delete(path, [0, 0], [20.32, 0])
-
-    for wire in miss["wiresAtStart"] + miss["wiresAtEnd"]:
-        s, e = wire["start"], wire["end"]
-        assert _delete(path, [s["x"], s["y"]], [e["x"], e["y"]])["success"] is True
-
+    assert _delete(path, [0, 0], [20.32, 0]) == {"success": True, "deleted": [2]}
     assert b"(wire" not in path.read_bytes()
 
 
@@ -93,7 +68,7 @@ def test_float_noise_from_a_pin_location_still_deletes(tmp_path):
 
     result = _delete(path, [439.41999999999996, 100.33], [449.58, 100.33])
 
-    assert result == {"success": True}
+    assert result == {"success": True, "deleted": [1]}
     assert b"(wire" not in path.read_bytes()
 
 
@@ -104,20 +79,3 @@ def test_wires_touching_uses_the_same_per_axis_tolerance_as_delete(tmp_path):
     near = WireManager.wires_touching(path, [0.4, 0.4])
     assert [w["at"] for w in near] == ["start"]
     assert WireManager.wires_touching(path, [0.6, 3]) == []
-
-
-def test_pin_locations_are_rounded_to_the_schematic_resolution(monkeypatch, tmp_path):
-    import commands.pin_locator as pin_locator
-
-    class FakeLocator:
-        def get_all_symbol_pins(self, *_args: Any) -> Dict[str, List[float]]:
-            return {"1": [439.41999999999996, 100.33000000000001]}
-
-    monkeypatch.setattr(pin_locator, "PinLocator", FakeLocator)
-
-    result = SchematicHandlersMixin._handle_get_schematic_pin_locations(
-        SimpleNamespace(), {"schematicPath": str(tmp_path / "x.kicad_sch"), "reference": "J1"}
-    )
-
-    assert result["success"] is True
-    assert result["pins"]["1"] == {"x": 439.42, "y": 100.33}

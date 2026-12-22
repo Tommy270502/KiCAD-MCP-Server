@@ -298,61 +298,24 @@ class TestPinSnapping:
         yield
         shutil.rmtree(self.sch_path.parent, ignore_errors=True)
 
-    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
-    @patch("commands.pin_locator.PinLocator.get_all_symbol_pins")
-    def test_start_point_snapped_within_tolerance(self, mock_pins: Any, mock_wire: Any) -> None:
+    def test_start_point_snapped_within_tolerance(self) -> None:
         """First waypoint within tolerance of a pin should be snapped to pin coords."""
-        # get_all_symbol_pins won't be called because symbol list is empty in fixture.
-        # Instead we patch find_nearest_pin indirectly by providing all_pins via the
-        # skip.Schematic stub that returns one symbol with a known pin.
-        import types
+        from commands.placed_parts import PlacedPart, PlacedPin
 
-        skip_mod = sys.modules["skip"]
-
-        class FakeSymbol:
-            class property:
-                class Reference:
-                    value = "R1"
-
-            def __init__(self) -> None:
-                pass
-
-        skip_mod.Schematic = lambda path: type("FakeSch", (), {"symbol": [FakeSymbol()]})()
-
-        mock_pins.return_value = {"1": [10.0, 20.0], "2": [10.0, 30.0]}
-
-        # Re-import so the patched skip.Schematic is used
-        import importlib
-
-        import kicad_interface
-
-        importlib.reload(kicad_interface)
-        from kicad_interface import KiCADInterface
-
-        with patch.object(KiCADInterface, "__init__", lambda self, *a, **kw: None):
-            iface = KiCADInterface.__new__(KiCADInterface)
-
+        part = PlacedPart("R1", "Device:R", 1, 10.0, 25.0, 0, "")
+        part.pins = [PlacedPin("1", "", "passive", 10.0, 20.0, "top")]
         with (
+            patch("commands.schematic_wires.read_parts", return_value=[part]),
             patch("commands.wire_manager.WireManager.add_wire", return_value=True) as mw,
-            # add_schematic_wire loads via the guarded SchematicManager
-            # loader, whose Schematic binding lives in commands.schematic.
-            patch("commands.schematic.Schematic", skip_mod.Schematic),
         ):
-            result = iface._handle_add_schematic_wire(
+            result = self.iface._handle_add_schematic_wire(
                 {
                     "schematicPath": str(self.sch_path),
                     "waypoints": [[10.05, 20.05], [50.0, 20.0]],
-                    "snapToPins": True,
-                    "snapTolerance": 1.0,
                 }
             )
-            if result["success"]:
-                called_start = mw.call_args[0][1]
-                assert called_start == [
-                    10.0,
-                    20.0,
-                ], f"Start should snap to [10.0, 20.0], got {called_start}"
-            # If it failed due to stub issues, just verify no exception
+        assert result["success"] is True
+        assert mw.call_args[0][1] == [10.0, 20.0]
 
     def test_snap_disabled_passes_original_coords(self) -> None:
         """With snapToPins=False the handler should not load PinLocator at all."""

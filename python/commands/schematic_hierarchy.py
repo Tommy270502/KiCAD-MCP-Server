@@ -17,12 +17,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+from commands.schematic_sheets import copy_sheet_style, edit_sheet, snapped_frame, sync_sheet_pins
 from utils.sexpr_format import (
     QUOTED_VALUE,
     escape_sexpr_string,
     match_paren,
     unescape_sexpr_string,
 )
+from utils.sheet_model import mm
 from utils.sheet_tree import instance_paths, project_name, sheet_tree, sub_sheets
 from utils.symbol_instances import add_missing_instances
 
@@ -48,10 +50,8 @@ class SchematicHierarchyCommands:
             if not schematic_path or not subsheet_path:
                 return {"success": False, "message": "schematicPath and subsheetPath are required"}
 
-            x = float(position.get("x", 50))
-            y = float(position.get("y", 50))
-            w = float(size.get("width", 80))
-            h = float(size.get("height", 50))
+            corner, extent = snapped_frame(position, size)
+            x, y, w, h = (float(mm(v)) for v in (*corner, *extent))
 
             parent_file = Path(schematic_path)
             try:
@@ -148,6 +148,8 @@ class SchematicHierarchyCommands:
                 "sheet_uuid": sheet_block_uuid,
                 "sheet_name": sheet_name,
                 "subsheet_path": rel_str,
+                "position": {"x": x, "y": y},
+                "size": {"width": w, "height": h},
                 "page": pages[0],
                 "pages": pages,
             }
@@ -286,6 +288,13 @@ class SchematicHierarchyCommands:
                     "message": "parentSchematicPath and subsheetPath are required",
                 }
 
+            if Path(subsheet_path).exists():
+                return {
+                    "success": False,
+                    "message": f"{subsheet_path} exists already; link it with "
+                    "add_hierarchical_sheet, or choose another file name",
+                }
+
             create_result = self.iface._handle_create_schematic(
                 {"filename": subsheet_path, "metadata": metadata}
             )
@@ -294,6 +303,11 @@ class SchematicHierarchyCommands:
                     "success": False,
                     "message": f"Failed to create sub-sheet: {create_result.get('message')}",
                 }
+
+            created = Path(create_result.get("file_path", subsheet_path))
+            copied = ""
+            if created.is_file() and Path(parent_path).is_file():
+                copied = copy_sheet_style(Path(parent_path), created)
 
             link_result = self.add_hierarchical_sheet(
                 {
@@ -318,10 +332,7 @@ class SchematicHierarchyCommands:
                 "sheet_block_uuid": link_result.get("sheet_uuid"),
                 "sheet_name": sheet_name,
                 "page": link_result.get("page"),
-                "message": (
-                    f"Created sub-sheet '{sheet_name}' at {subsheet_path} "
-                    f"and linked it into {parent_path} (page {link_result.get('page')})"
-                ),
+                "message": self._created_message(sheet_name, subsheet_path, link_result, copied),
             }
         except Exception as e:
             logger.error(f"Error in create_hierarchical_subsheet: {e}")
@@ -329,6 +340,33 @@ class SchematicHierarchyCommands:
 
             logger.error(traceback.format_exc())
             return {"success": False, "message": str(e)}
+
+    @staticmethod
+    def _created_message(name: str, file: str, link: Dict[str, Any], copied: str) -> str:
+        text = f"Created sub-sheet '{name}' at {file} and linked it (page {link.get('page')})."
+        at, size = link.get("position"), link.get("size")
+        if at and size:
+            text += (
+                f" Block: corner ({at['x']:g}, {at['y']:g}), size {size['width']:g} x "
+                f"{size['height']:g} mm, on the 1.27 mm grid."
+            )
+        return text + (f" Copied from the parent: {copied}." if copied else "")
+
+    def edit_sheet(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Move, resize, rename or repoint a sheet block."""
+        try:
+            return edit_sheet(params, self.fix_subsheet_instances)
+        except Exception as e:
+            logger.exception("edit_sheet failed")
+            return {"success": False, "message": f"Nothing was changed: {e}"}
+
+    def sync_sheet_pins(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Match the pins of sheet blocks to the hierarchical labels inside."""
+        try:
+            return sync_sheet_pins(params)
+        except Exception as e:
+            logger.exception("sync_sheet_pins failed")
+            return {"success": False, "message": f"Nothing was changed: {e}"}
 
     _BUILTIN_SHEET_PROPERTIES = ("Sheet name", "Sheetname", "Sheet file", "Sheetfile")
 

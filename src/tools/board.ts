@@ -7,6 +7,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { logger } from "../logger.js";
+import { boardInfoText, boardReply, pourText } from "./board-text.js";
 import { addZoneToCopperPour } from "./tool-aliases.js";
 
 // Command function type for KiCAD script calls
@@ -164,20 +165,18 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
   // ------------------------------------------------------
   server.tool(
     "get_board_info",
-    "Retrieve general information about the current PCB board (dimensions, layer count, DRC status).",
-    {},
-    async () => {
+    "Size, file and copper layers of the board.",
+    {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
+    },
+    async (args) => {
       logger.debug("Getting board information");
-      const result = await callKicadScript("get_board_info", {});
+      const result = await callKicadScript("get_board_info", args);
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, boardInfoText);
     },
   );
 
@@ -374,6 +373,10 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
     "replace_board_outline",
     "Replace the current Edge.Cuts board outline with a rectangle, rounded rectangle, circle or polygon.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       shape: z.enum(["rectangle", "circle", "polygon", "rounded_rectangle"]),
       params: z.object({
         width: z.number().optional(),
@@ -388,10 +391,14 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
         unit: z.enum(["mm", "mil", "inch"]).optional(),
       }),
     },
-    async ({ shape, params }) => {
+    async ({ boardPath, shape, params }) => {
       logger.debug(`Replacing board outline with ${shape}`);
-      const result = await callKicadScript("replace_board_outline", { shape, ...params });
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      const result = await callKicadScript("replace_board_outline", {
+        boardPath,
+        shape,
+        ...params,
+      });
+      return boardReply(result);
     },
   );
 
@@ -526,6 +533,10 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
     "add_zone",
     "Create a copper fill zone (pour) on a PCB layer for a specified net.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       layer: z.string().describe("Layer for the zone"),
       net: z.string().describe("Net name for the zone"),
       points: z
@@ -550,13 +561,23 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
         .optional()
         .describe("Zone priority (default 0): where zones overlap, the higher one fills first"),
     },
-    async ({ layer, net, points, unit, clearance, minWidth, padConnection, priority }) => {
+    async ({
+      boardPath,
+      layer,
+      net,
+      points,
+      unit,
+      clearance,
+      minWidth,
+      padConnection,
+      priority,
+    }) => {
       logger.debug(`Adding zone on layer ${layer} for net ${net}`);
       // The Python side has no add_zone command: a zone is a copper pour, so
       // run add_copper_pour, which also brings its IPC path and auto-save.
-      const result = await callKicadScript(
-        "add_copper_pour",
-        addZoneToCopperPour({
+      const result = await callKicadScript("add_copper_pour", {
+        boardPath,
+        ...addZoneToCopperPour({
           layer,
           net,
           points,
@@ -566,16 +587,9 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
           padConnection,
           priority,
         }),
-      );
+      });
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, pourText);
     },
   );
 

@@ -1,5 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { reply } from "./sourcing.js";
+import { textReply } from "./schematic-text.js";
+import { boardReply, scorePlacementText, unroutedText } from "./board-text.js";
 
 type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -36,8 +39,8 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "Score a board's placement 0-100 with named deductions: footprints outside the Edge.Cuts outline, " +
       "courtyard bounding-box overlaps, and decoupling capacitors far from their power pin. Heuristics are " +
       "labelled as such in coverage; a high score is not a DRC pass.",
-    { boardPath: z.string() },
-    async (args) => respond(await call("score_placement", args)),
+    { boardPath: z.string().optional().describe("Default: the loaded board") },
+    async (args) => boardReply(await call("score_placement", args), scorePlacementText),
   );
 
   server.tool(
@@ -84,18 +87,34 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
       er: z.number().gt(1),
       widthMm: z.number().positive(),
       copperThicknessMm: z.number().positive().optional().describe("Default 0.035 (1 oz)"),
-      gapMm: z.number().positive().optional().describe("Recorded only; differential impedance is not computed"),
+      gapMm: z
+        .number()
+        .positive()
+        .optional()
+        .describe("Recorded only; differential impedance is not computed"),
     },
     async (args) => respond(await call("estimate_impedance", args)),
   );
 
   server.tool(
     "audit_bom",
-    "Audit a BOM CSV: missing designators/footprints/LCSC numbers, duplicate designators, and — when the " +
-      "local JLCPCB database is downloaded — out-of-stock parts, Extended parts, and an estimated component " +
-      "cost at the given quantity (first price break only).",
-    { bomPath: z.string(), quantity: z.number().int().positive().optional().describe("Default 1") },
-    async (args) => respond(await call("audit_bom", args)),
+    'Check the LCSC numbers of a schematic or a BOM CSV. Example: {"schematicPath": "/abs/demo.kicad_sch", ' +
+      '"quantity": 5}. Checks: number missing or unknown, stock for all boards, package against footprint, ' +
+      "value, capacitor rating against the rail (schematic only), DC bias, equal parts with different " +
+      "numbers, and for each Extended part whether an equal Basic or Preferred one saves the fee. " +
+      "Reply: number of problems and cost, then one line per finding, problems first. Changes nothing.",
+    {
+      schematicPath: z
+        .string()
+        .optional()
+        .describe("Any .kicad_sch of the project; all sheets are read"),
+      bomPath: z
+        .string()
+        .optional()
+        .describe("Instead: a BOM CSV with designator, value, footprint, LCSC"),
+      quantity: z.number().int().positive().optional().describe("Number of boards, default 1"),
+    },
+    async (args) => reply(await call("audit_bom", args)),
   );
 
   server.tool(
@@ -232,7 +251,10 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "Run kicad-cli ERC and explain every violation in plain language: likely cause, a concrete fix, and the " +
       "reported location. Raw descriptions are preserved; unmatched violation types are listed in coverage. " +
       "Read-only.",
-    { schematicPath: z.string(), limit: z.number().int().positive().optional().describe("Default 50") },
+    {
+      schematicPath: z.string(),
+      limit: z.number().int().positive().optional().describe("Default 50"),
+    },
     async (args) => respond(await call("explain_erc", args)),
   );
 
@@ -249,7 +271,10 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "Board-file decoupling audit: every non-capacitor footprint on a power net must have a capacitor on the " +
       "same net + ground within maxDistanceMm (default 5 mm). Reports missing and too-far cases per net. " +
       "Board-only: capacitors not yet placed are invisible. Read-only.",
-    { boardPath: z.string(), maxDistanceMm: z.number().positive().optional().describe("Default 5") },
+    {
+      boardPath: z.string(),
+      maxDistanceMm: z.number().positive().optional().describe("Default 5"),
+    },
     async (args) => respond(await call("audit_decoupling", args)),
   );
 
@@ -265,7 +290,10 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "audit_silkscreen",
     "Silkscreen audit: flags silkscreen text anchors (fp_text and Reference/Value on *.SilkS) falling on a pad " +
       "or within clearanceMm of one. Anchor-point test only — DRC silkscreen clearance is authoritative. Read-only.",
-    { boardPath: z.string(), clearanceMm: z.number().nonnegative().optional().describe("Default 0.25") },
+    {
+      boardPath: z.string(),
+      clearanceMm: z.number().nonnegative().optional().describe("Default 0.25"),
+    },
     async (args) => respond(await call("audit_silkscreen", args)),
   );
 
@@ -282,8 +310,11 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "audit_unrouted",
     "Nets on at least minPads pads (default 2) with no routed segment and no zone pour. Single-pad nets " +
       "(test points, NC) are below the threshold. Read-only.",
-    { boardPath: z.string(), minPads: z.number().int().min(1).optional().describe("Default 2") },
-    async (args) => respond(await call("audit_unrouted", args)),
+    {
+      boardPath: z.string().optional().describe("Default: the loaded board"),
+      minPads: z.number().int().min(1).optional().describe("Default 2"),
+    },
+    async (args) => boardReply(await call("audit_unrouted", args), unroutedText),
   );
 
   server.tool(
@@ -313,13 +344,27 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
     "preflight",
     "Environment and project readiness check for autonomous work. Read-only. Required: pcbnew import, " +
       "kicad-cli, no KiCad lock files in the project dir. Optional: footprint dir, JLCPCB DB, LTspice, " +
-      "auto-snapshot. Verdict ok/degraded/blocked — stop if blocked.",
+      "auto-snapshot (off is fine). First line: ok, degraded or blocked — stop if blocked; then only what is not fine.",
     {
       projectPath: z.string().optional(),
       boardPath: z.string().optional(),
       schematicPath: z.string().optional(),
     },
-    async (args) => respond(await call("preflight", args)),
+    async (args) => {
+      const r: any = await call("preflight", args);
+      if (r.success === false)
+        return textReply(`Preflight did not run: ${r.message || "Unknown error"}`, true);
+      const detail = (name: string) =>
+        `${name}: ${[r.checks?.[name]?.detail ?? ""].flat().join(", ")}`;
+      const passed = Object.values<any>(r.checks ?? {}).filter((c) => c.ok).length;
+      const lines = [
+        `${r.verdict}: ${passed} of ${Object.keys(r.checks ?? {}).length} checks passed`,
+      ];
+      for (const name of r.blocking ?? []) lines.push(`BLOCKING ${detail(name)}`);
+      for (const name of r.degraded ?? []) lines.push(`missing (optional) ${detail(name)}`);
+      if (r.off?.length) lines.push(`off by choice: ${r.off.join(", ")}`);
+      return textReply(lines.join("\n"));
+    },
   );
 
   server.tool(

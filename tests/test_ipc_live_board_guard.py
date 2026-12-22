@@ -450,6 +450,7 @@ _NOT_LIVE_BOARD_COMMANDS = {
             "get_jlcpcb_part",
             "get_jlcpcb_database_stats",
             "suggest_jlcpcb_alternatives",
+            "find_standard_values",
             "digikey_test_connection",
             "digikey_search_parts",
             "digikey_check_library_availability",
@@ -482,7 +483,10 @@ def _routes() -> set:
 # Schematic tools that only read: they never reach the board.
 _SCHEMATIC_READS = {
     "check_schematic_legibility",
+    "lint_circuit",
+    "list_blocks",
     "list_no_connects",
+    "check_nets",
     "export_netlist",
     "export_sch_bom",
     "export_sch_dxf",

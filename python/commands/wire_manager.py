@@ -259,51 +259,57 @@ class WireManager:
         Returns:
             True if successful, False otherwise
         """
+        return WireManager.add_wires(
+            schematic_path, [[start_point, end_point]], stroke_width, stroke_type
+        )
+
+    @staticmethod
+    def add_wires(
+        schematic_path: Path,
+        wires: List[List[List[float]]],
+        stroke_width: float = 0,
+        stroke_type: str = "default",
+    ) -> bool:
+        """Add wires, each a list of 2 or more [x, y] points, in one read-modify-write.
+
+        The result is the same as adding them one by one in this order, but the
+        file is written once, so either all of them are in it or none.
+        """
         try:
-            # Read schematic
             sch_content, newline = read_text_preserve_newline(schematic_path)
-
             sch_data = sexpdata.loads(sch_content)
-
-            # Break any existing wire that passes through a new endpoint (T-junction support)
-            for pt in (start_point, end_point):
-                splits = WireManager._break_wires_at_point(sch_data, pt)
-                if splits:
-                    logger.info(f"Broke {splits} wire(s) at new wire endpoint {pt}")
-
-            # Create wire S-expression
-            # Format: (wire (pts (xy x1 y1) (xy x2 y2)) (stroke (width N) (type default)) (uuid ...))
-            wire_sexp = WireManager._make_wire_sexp(
-                start_point, end_point, stroke_width, stroke_type
-            )
-
-            # Find insertion point (before sheet_instances on the root sheet,
-            # or appended to the end on a hierarchical sub-sheet which has no
-            # sheet_instances block).
-            sheet_instances_index = None
-            for i, item in enumerate(sch_data):
-                if isinstance(item, list) and len(item) > 0 and item[0] == _SYM_SHEET_INSTANCES:
-                    sheet_instances_index = i
-                    break
-
-            if sheet_instances_index is None:
-                # Sub-sheets in hierarchical designs don't have (sheet_instances).
-                sheet_instances_index = len(sch_data)
-
-            # Insert wire before sheet_instances (or at end for sub-sheets)
-            sch_data.insert(sheet_instances_index, wire_sexp)
-            logger.info(f"Injected wire from {start_point} to {end_point}")
-
+            for points in wires:
+                if len(points) < 2:
+                    logger.error("A wire requires at least 2 points")
+                    return False
+                # Break any existing wire that passes through a new outer end
+                # (T-junction support).
+                for pt in (points[0], points[-1]):
+                    splits = WireManager._break_wires_at_point(sch_data, pt)
+                    if splits:
+                        logger.info(f"Broke {splits} wire(s) at new wire end {pt}")
+                # KiCad wires have exactly 2 points: N points make N-1 of them.
+                segments = [
+                    WireManager._make_wire_sexp(start, end, stroke_width, stroke_type)
+                    for start, end in zip(points, points[1:])
+                ]
+                # Before sheet_instances on the root sheet; a hierarchical
+                # sub-sheet has none, so at the end.
+                insert_at = next(
+                    (
+                        i
+                        for i, item in enumerate(sch_data)
+                        if isinstance(item, list) and item and item[0] == _SYM_SHEET_INSTANCES
+                    ),
+                    len(sch_data),
+                )
+                sch_data[insert_at:insert_at] = segments
             WireManager.sync_junctions(sch_data)
-
-            # Write back
             write_text_atomic(schematic_path, kicad_dumps(sch_data), newline)
-
-            logger.info(f"Successfully added wire to {schematic_path.name}")
+            logger.info(f"Added {len(wires)} wire(s) to {schematic_path.name}")
             return True
-
         except Exception as e:
-            logger.error(f"Error adding wire: {e}")
+            logger.error(f"Error adding wires: {e}")
             import traceback
 
             logger.error(traceback.format_exc())
@@ -328,63 +334,7 @@ class WireManager:
         Returns:
             True if successful, False otherwise
         """
-        try:
-            if len(points) < 2:
-                logger.error("Polyline requires at least 2 points")
-                return False
-
-            # Read schematic
-            sch_content, newline = read_text_preserve_newline(schematic_path)
-
-            sch_data = sexpdata.loads(sch_content)
-
-            # Break any existing wire at the outer endpoints of the new path
-            for pt in (points[0], points[-1]):
-                splits = WireManager._break_wires_at_point(sch_data, pt)
-                if splits:
-                    logger.info(f"Broke {splits} wire(s) at new polyline endpoint {pt}")
-
-            # KiCAD wire elements only support exactly 2 pts each.
-            # Split N waypoints into N-1 individual wire segments.
-            wire_sexps = [
-                WireManager._make_wire_sexp(points[i], points[i + 1], stroke_width, stroke_type)
-                for i in range(len(points) - 1)
-            ]
-
-            # Find insertion point (before sheet_instances on the root sheet,
-            # or appended to the end on a hierarchical sub-sheet which has no
-            # sheet_instances block).
-            sheet_instances_index = None
-            for i, item in enumerate(sch_data):
-                if isinstance(item, list) and len(item) > 0 and item[0] == _SYM_SHEET_INSTANCES:
-                    sheet_instances_index = i
-                    break
-
-            if sheet_instances_index is None:
-                # Sub-sheets in hierarchical designs don't have (sheet_instances).
-                sheet_instances_index = len(sch_data)
-
-            # Insert all segments (in reverse so order is preserved after inserts)
-            for wire_sexp in reversed(wire_sexps):
-                sch_data.insert(sheet_instances_index, wire_sexp)
-            logger.info(
-                f"Injected {len(wire_sexps)} wire segments for {len(points)}-point polyline"
-            )
-
-            WireManager.sync_junctions(sch_data)
-
-            # Write back
-            write_text_atomic(schematic_path, kicad_dumps(sch_data), newline)
-
-            logger.info(f"Successfully added polyline wire to {schematic_path.name}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Error adding polyline wire: {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
-            return False
+        return WireManager.add_wires(schematic_path, [points], stroke_width, stroke_type)
 
     @staticmethod
     def _make_label_sexp(

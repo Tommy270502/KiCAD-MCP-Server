@@ -100,6 +100,16 @@ def test_list_names_the_pin_under_each_mark_and_flags_strays(sheet):
     }
     assert result["noConnects"][1]["uuid"] == SECOND
     assert result["noConnects"][1]["pin"] is None
+    assert "1 on no pin" in result["message"] and "to be deleted" in result["message"]
+    assert f"(137.16, 91.44) uuid {SECOND}" in result["message"]
+
+
+def test_a_mark_at_the_end_of_a_wire_from_a_pin_is_no_leftover(sheet):
+    wire = "\t(wire\n\t\t(pts\n\t\t\t(xy 100 94.92) (xy 137.16 91.44)\n\t\t)\n\t)\n"
+    sheet.write_text(SHEET.replace("\t(sheet_instances", wire + "\t(sheet_instances"))
+    result = call(list_no_connects, sheet)
+    assert result["noConnects"][1]["onWireTo"] == "U1.2 OUT"
+    assert "on no pin" not in result["message"]
 
 
 @pytest.mark.parametrize(
@@ -172,4 +182,6 @@ def test_bad_requests_are_refused_and_write_nothing(sheet, command, params, word
 def test_an_empty_sheet_lists_nothing(tmp_path):
     path = tmp_path / "e.kicad_sch"
     path.write_text('(kicad_sch\n\t(uuid "x")\n\t(paper "A4")\n\t(lib_symbols)\n)\n')
-    assert call(list_no_connects, path) == {"success": True, "noConnects": [], "count": 0}
+    result = call(list_no_connects, path)
+    assert result["success"] and result["noConnects"] == [] and result["count"] == 0
+    assert result["message"].startswith("No no-connect marks")

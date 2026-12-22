@@ -10,8 +10,9 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from utils.footprint_search import Match, rank, size_text
 from utils.kicad_roots import kicad_install_roots
 from utils.platform_helper import PlatformHelper
 
@@ -380,30 +381,39 @@ class LibraryManager:
         Returns:
             List of dicts with 'library', 'footprint', and 'full_name' keys
         """
-        results = []
-        regex = footprint_name_pattern(pattern)
-
         nicknames = list(self.libraries.keys())
         if library:
             nicknames = [n for n in nicknames if n.lower() == library.lower()]
 
-        for library_nickname in nicknames:
-            footprints = self.list_footprints(library_nickname)
-
-            for footprint in footprints:
-                if regex.search(footprint):
-                    results.append(
-                        {
-                            "library": library_nickname,
-                            "footprint": footprint,
-                            "full_name": f"{library_nickname}:{footprint}",
-                        }
-                    )
-
-                    if len(results) >= limit:
-                        return results
-
+        found = []
+        for nickname in nicknames:
+            for match in self.rank_footprints(nickname, pattern):
+                found.append((nickname, match))
+        # Only fits of every word, when there are any; the closest name first.
+        if any(match.complete for _nickname, match in found):
+            found = [(n, m) for n, m in found if m.complete]
+        core = pattern.strip("*").casefold()
+        found.sort(key=lambda f: (not f[1].name.casefold().startswith(core), len(f[1].name)))
+        results = []
+        for nickname, match in found[:limit]:
+            entry = {
+                "library": nickname,
+                "footprint": match.name,
+                "full_name": f"{nickname}:{match.name}",
+            }
+            if size_text(match):
+                entry["size"] = size_text(match)
+            if not match.complete:
+                entry["partial"] = "true"
+            results.append(entry)
         return results
+
+    def rank_footprints(self, nickname: str, query: str) -> List[Match]:
+        """The footprints of one library that fit *query*, closest first."""
+        folder = Path(self.libraries.get(nickname, ""))
+        return rank(
+            self.list_footprints(nickname), query, lambda name: folder / f"{name}.kicad_mod"
+        )
 
     def get_footprint_info(
         self, library_nickname: str, footprint_name: str
@@ -507,9 +517,21 @@ class LibraryCommands:
             footprints = sorted(self.library_manager.list_footprints(library), key=str.casefold)
 
             name_filter = params.get("filter")
+            closest: Dict[str, Any] = {}
             if name_filter:
                 regex = footprint_name_pattern(name_filter)
-                footprints = [name for name in footprints if regex.search(name)]
+                named = [name for name in footprints if regex.search(name)]
+                if not named and footprints:
+                    # No name contains it: words and sizes, closest first.
+                    ranked = self.library_manager.rank_footprints(library, name_filter)
+                    named = [m.name for m in ranked]
+                    if ranked:
+                        closest["match"] = "words" if ranked[0].complete else "partial"
+                        closest["sizes"] = {m.name: size_text(m) for m in ranked if size_text(m)}
+                    else:
+                        others = self.library_manager.search_footprints(name_filter, 5)
+                        closest["elsewhere"] = [o["full_name"] for o in others]
+                footprints = named
 
             total = len(footprints)
             if limit is not None:
@@ -521,6 +543,7 @@ class LibraryCommands:
                 "footprints": footprints,
                 "count": len(footprints),
                 "total": total,
+                **closest,
             }
         except Exception as e:
             logger.error(f"Error listing library footprints: {e}")

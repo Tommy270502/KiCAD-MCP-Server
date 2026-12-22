@@ -19,19 +19,23 @@ import { registerRoutingTools } from "./tools/routing.js";
 import { registerDesignRuleTools } from "./tools/design-rules.js";
 import { registerExportTools } from "./tools/export.js";
 import { registerSchematicTools } from "./tools/schematic.js";
+import { registerSchematicAutowireTools } from "./tools/schematic-autowire.js";
 import { registerSchematicSheetTools } from "./tools/schematic-sheet.js";
 import { registerLibraryTools } from "./tools/library.js";
 import { registerSymbolLibraryTools } from "./tools/library-symbol.js";
 import { registerSchematicHierarchyTools } from "./tools/schematic-hierarchy.js";
+import { registerSchematicRestructureTools } from "./tools/schematic-restructure.js";
 import { registerSchematicLayoutTools } from "./tools/schematic-layout.js";
 import { registerSchematicBatchTools } from "./tools/schematic-batch.js";
 import { registerJLCPCBApiTools } from "./tools/jlcpcb-api.js";
+import { registerSourcingTools } from "./tools/sourcing.js";
 import { registerDigiKeyApiTools } from "./tools/digikey-api.js";
 import { registerPartsRegistryTools } from "./tools/parts-registry.js";
 import { registerDatasheetTools } from "./tools/datasheet.js";
 import { registerFootprintTools } from "./tools/footprint.js";
 import { registerSymbolCreatorTools } from "./tools/symbol-creator.js";
 import { registerUITools } from "./tools/ui.js";
+import { registerBoardLayoutTools } from "./tools/board-layout.js";
 import { registerFreeroutingTools } from "./tools/freerouting.js";
 import { registerEagleTools } from "./tools/eagle.js";
 import { registerPcbImportTools } from "./tools/pcb-import.js";
@@ -45,6 +49,7 @@ import { registerManufacturingTools } from "./tools/manufacturing.js";
 import { registerSafetyTools } from "./tools/safety.js";
 import { registerNetclassTools } from "./tools/netclass.js";
 import { registerLibcheckTools } from "./tools/libcheck.js";
+import { registerCircuitTools } from "./tools/circuit.js";
 import { registerRemediateTools } from "./tools/remediate.js";
 import { registerRouterTools } from "./tools/router.js";
 import {
@@ -67,6 +72,7 @@ import { registerComponentPrompts } from "./prompts/component.js";
 import { registerRoutingPrompts } from "./prompts/routing.js";
 import { registerDesignPrompts } from "./prompts/design.js";
 import { registerFootprintPrompts } from "./prompts/footprint.js";
+import { compactJsonReplies } from "./tools/compact-text.js";
 import { flagBackendFailuresAsErrors } from "./tools/failure-as-error.js";
 
 function getWindowsKiCadPythonCandidates(): string[] {
@@ -381,6 +387,9 @@ export class KiCADMcpServer {
           `(write, readonly, manufacturing); using readonly`,
       );
     }
+    // JSON replies go out as short text lines (compact-text.ts). Wrapped first, so
+    // it is the last to see a reply, after the failure flag was read from the JSON.
+    compactJsonReplies(this.server);
     // A backend reply of {success: false} is an MCP error (failure-as-error.ts).
     flagBackendFailuresAsErrors(this.server);
     this.toolboxes = new ToolboxManager(
@@ -408,12 +417,15 @@ export class KiCADMcpServer {
     registerExportTools(this.server, this.callKicadScript.bind(this));
     registerSchematicTools(this.server, this.callKicadScript.bind(this));
     registerSchematicSheetTools(this.server, this.callKicadScript.bind(this));
+    registerSchematicAutowireTools(this.server, this.callKicadScript.bind(this));
     registerLibraryTools(this.server, this.callKicadScript.bind(this));
     registerSymbolLibraryTools(this.server, this.callKicadScript.bind(this));
     registerSchematicHierarchyTools(this.server, this.callKicadScript.bind(this));
+    registerSchematicRestructureTools(this.server, this.callKicadScript.bind(this));
     registerSchematicLayoutTools(this.server, this.callKicadScript.bind(this));
     registerSchematicBatchTools(this.server, this.callKicadScript.bind(this));
     registerJLCPCBApiTools(this.server, this.callKicadScript.bind(this));
+    registerSourcingTools(this.server, this.callKicadScript.bind(this));
     registerDigiKeyApiTools(this.server, this.callKicadScript.bind(this));
     registerPartsRegistryTools(this.server);
     registerDatasheetTools(this.server, this.callKicadScript.bind(this));
@@ -421,6 +433,7 @@ export class KiCADMcpServer {
     registerSymbolCreatorTools(this.server, this.callKicadScript.bind(this));
     registerUITools(this.server, this.callKicadScript.bind(this));
     registerGuiDriverTools(this.server, this.callKicadScript.bind(this));
+    registerBoardLayoutTools(this.server, this.callKicadScript.bind(this));
     registerFreeroutingTools(this.server, this.callKicadScript.bind(this));
     registerEagleTools(this.server, this.callKicadScript.bind(this));
     registerPcbImportTools(this.server, this.callKicadScript.bind(this));
@@ -434,6 +447,7 @@ export class KiCADMcpServer {
     registerSafetyTools(this.server, this.callKicadScript.bind(this));
     registerNetclassTools(this.server, this.callKicadScript.bind(this));
     registerLibcheckTools(this.server, this.callKicadScript.bind(this));
+    registerCircuitTools(this.server, this.callKicadScript.bind(this));
     registerRemediateTools(this.server, this.callKicadScript.bind(this));
     // Register all resources
     registerProjectResources(this.server, this.callKicadScript.bind(this));

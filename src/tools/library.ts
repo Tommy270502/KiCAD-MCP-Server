@@ -44,11 +44,11 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
   // Search for footprints across all libraries
   server.tool(
     "search_footprints",
-    "Search for footprints matching a pattern across all libraries",
+    "Find footprints in all libraries, closest name first. Takes part of a name, * as a wildcard, several words, and a size in mm as LxW, e.g. 'L_4x4*' or 'USB_C Receptacle'.",
     {
       search_term: z
         .string()
-        .describe("Text to find in footprint names (case-insensitive, * as a wildcard)"),
+        .describe("Text, words or a size to find (case-insensitive, * as a wildcard)"),
       library: z.string().optional().describe("Optional specific library to search in"),
       limit: z.number().optional().default(50).describe("Maximum number of results to return"),
     },
@@ -62,14 +62,20 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
         const footprintList = result.footprints
           .map(
             (fp: any) =>
-              `${fp.full_name || fp.library + ":" + fp.footprint}${fp.description ? " - " + fp.description : ""}`,
+              `${fp.full_name || fp.library + ":" + fp.footprint}${fp.size ? ` (${fp.size})` : ""}` +
+              `${fp.description ? " - " + fp.description : ""}`,
           )
           .join("\n");
         return {
           content: [
             {
               type: "text",
-              text: `Found ${result.footprints.length} matching footprints:\n${footprintList}`,
+              text: result.footprints.length
+                ? (result.footprints[0].partial
+                    ? `No footprint fits all of '${args.search_term}'. Closest ${result.footprints.length}`
+                    : `Found ${result.footprints.length} matching footprints`) +
+                  `:\n${footprintList}`
+                : `No footprint matches '${args.search_term}'. Try fewer words, or a size such as 4x4.`,
             },
           ],
         };
@@ -95,7 +101,9 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
       filter: z
         .string()
         .optional()
-        .describe("Keep names containing this text (case-insensitive, * as a wildcard)"),
+        .describe(
+          "Keep names containing this text (case-insensitive, * as a wildcard); words and a size like 4x4 also work",
+        ),
       limit: z
         .number()
         .int()
@@ -107,7 +115,22 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
     async (args: { library_name: string; filter?: string; limit?: number }) => {
       const result = await callKicadScript("list_library_footprints", args);
       if (result.success && result.footprints) {
-        const footprintList = result.footprints.map((fp: string) => `  - ${fp}`).join("\n");
+        if (result.footprints.length === 0 && args.filter) {
+          const others = result.elsewhere?.length
+            ? ` Other libraries have: ${result.elsewhere.join(", ")}`
+            : "";
+          return {
+            content: [
+              {
+                type: "text",
+                text: `No footprint in ${args.library_name} matches '${args.filter}'.${others}`,
+              },
+            ],
+          };
+        }
+        const footprintList = result.footprints
+          .map((fp: string) => `  - ${fp}${result.sizes?.[fp] ? ` (${result.sizes[fp]})` : ""}`)
+          .join("\n");
         const shown = result.footprints.length;
         const total = typeof result.total === "number" ? result.total : shown;
         const summary =
@@ -115,11 +138,17 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
             ? `Library ${args.library_name}: showing ${shown} of ${total} matching footprints ` +
               "(pass `filter` to narrow, or a larger `limit` for more)"
             : `Library ${args.library_name} contains ${shown} matching footprints`;
+        const closest = result.match
+          ? `No name contains '${args.filter}'; ` +
+            (result.match === "words"
+              ? "these fit its words, closest first. "
+              : "the closest are listed. ")
+          : "";
         return {
           content: [
             {
               type: "text",
-              text: `${summary}:\n${footprintList}`,
+              text: `${closest}${summary}:\n${footprintList}`,
             },
           ],
         };

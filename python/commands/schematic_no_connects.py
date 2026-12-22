@@ -21,6 +21,7 @@ from commands.schematic_analysis import (
 from commands.schematic_rectangles import _child_spans, _delete_span, _fmt, _load, _point
 from utils.file_io import read_text_preserve_newline, write_text_atomic
 from utils.sexpr_format import iter_child_offsets, match_paren
+from utils.sheet_model import Sheet
 
 logger = logging.getLogger("kicad_interface")
 
@@ -123,22 +124,58 @@ def _find(content: str, params: Dict[str, Any]) -> Tuple[Mark, List[Mark]]:
 
 def _label(mark: Dict[str, Any]) -> str:
     at = mark["position"]
-    pin = f" on {mark['pin']}" if mark["pin"] else " on no pin"
+    pin = f" on {mark['pin']}" if mark["pin"] else " on no pin (a leftover)"
     return f"{mark['uuid']} ({_fmt(at['x'])}, {_fmt(at['y'])}){pin}"
 
 
 def list_no_connects(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Every no-connect mark with the pin it sits on (null: a stray mark)."""
+    """Every no-connect mark with the pin it sits on (null: a leftover on no pin)."""
     path, error = _load(params)
     if path is None:
         return error or {}
     try:
         content, _ = read_text_preserve_newline(path)
         marks = [d for _, _, d in _marks(content)]
+        sheet = Sheet(content, path)
+        led = {}  # marks at the end of a wire that leads to a pin
+        for island in sheet.islands():
+            pins = [p for p in island.pins if p.is_part or p.is_sheet_pin]
+            for item in island.of("no_connect"):
+                if pins:
+                    led[item.at] = str(pins[0])
     except Exception as e:
         logger.error(f"Error listing no-connects: {e}")
         return {"success": False, "message": f"Failed to read the no-connect marks: {e}"}
-    return {"success": True, "noConnects": marks, "count": len(marks)}
+    if not marks:
+        message = f"No no-connect marks on {path.name}."
+        return {"success": True, "noConnects": [], "count": 0, "message": message}
+    good, strays = [], []
+    for mark in marks:
+        at = mark["position"]
+        where = f"({_fmt(at['x'])}, {_fmt(at['y'])})"
+        wire = led.get(_to_iu(at["x"], at["y"]))
+        if mark["pin"]:
+            good.append(f"{mark['pin']} {where}")
+        elif wire:
+            mark["onWireTo"] = wire
+            good.append(f"wire to {wire} {where}")
+        else:
+            strays.append(f"{where} uuid {mark['uuid']}")
+    lines = [f"{len(marks)} no-connect mark{'s' if len(marks) != 1 else ''} on {path.name}."]
+    if strays:
+        lines.append(
+            f"{len(strays)} on no pin: leftovers of a deleted or moved part, to be deleted "
+            "(ERC: no_connect_dangling). clean_schematic removes them all; delete_no_connect one:"
+        )
+        lines += strays
+        if sheet.unknown_symbols:
+            lines.append(
+                "But these symbols have no definition in the file, so their pins are unknown: "
+                + ", ".join(sheet.unknown_symbols)
+            )
+    if good:
+        lines.append("On pins: " + "; ".join(good))
+    return {"success": True, "noConnects": marks, "count": len(marks), "message": "\n".join(lines)}
 
 
 def _save(path: Path, content: str, newline: str) -> None:

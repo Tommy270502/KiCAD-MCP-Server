@@ -5,8 +5,8 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 336
-**Tools indexed for keyword discovery:** 336 in 30 categories
+**Tools registered on the server:** 350
+**Tools indexed for keyword discovery:** 350 in 30 categories
 **Last updated:** 2026-12-22
 
 ## How to read this document
@@ -201,7 +201,7 @@ _Source: `src/tools/export.ts`_
 
 ---
 
-## Schematic (50 tools)
+## Schematic (51 tools)
 
 _Source: `src/tools/schematic.ts`_
 
@@ -215,6 +215,7 @@ _Source: `src/tools/schematic.ts`_
 | `remove_schematic_component_property` | Delete a single custom property from a component                                                                                                     | `schematic`             |
 | `get_schematic_component`             | Get component info: built-in fields + all custom properties + label positions                                                                        | `schematic`             |
 | `add_schematic_wire`                  | Add wire segment between two points                                                                                                                  | `schematic`             |
+| `batch_add_wires`                     | Draw many wires in one call, all or none, e.g.                                                                                                       | `schematic`             |
 | `add_schematic_net_label`             | Add net label to schematic                                                                                                                           | Essential + `schematic` |
 | `add_no_connect`                      | Add no-connect flag (X marker) to an unconnected pin                                                                                                 | `schematic`             |
 | `connect_to_net`                      | Connect component pin to named net                                                                                                                   | Essential + `schematic` |
@@ -509,6 +510,17 @@ _Source: `src/tools/router.ts`_
 
 ---
 
+## board-layout.ts (2 tools)
+
+_Source: `src/tools/board-layout.ts`_
+
+| Tool          | Description                                                                                      | Discovery   |
+| ------------- | ------------------------------------------------------------------------------------------------ | ----------- |
+| `place_parts` | Place board parts by relation: next to a pin, at an edge, or at a point.                         | `component` |
+| `setup_board` | Set up a board in one call: outline, design rules of the fab, 45° corners, net classes, mounting | `component` |
+
+---
+
 ## board-ops.ts (5 tools)
 
 _Source: `src/tools/board-ops.ts`_
@@ -520,6 +532,18 @@ _Source: `src/tools/board-ops.ts`_
 | `remove_zone`       | Remove matching top-level (zone ...) nodes from the saved .kicad_pcb file.                                                                         | `board_ops` |
 | `route_polyline`    | Insert straight top-level track segments between consecutive points on one layer and net in the saved .kicad_pcb file.                             | `board_ops` |
 | `board_inventory`   | Read-only compact inventory of a saved .kicad_pcb file: Edge.Cuts outline bounding box (and area when closed rect/polygon), footprint count and... | `board_ops` |
+
+---
+
+## circuit.ts (3 tools)
+
+_Source: `src/tools/circuit.ts`_
+
+| Tool           | Description                                                                                                                                        | Discovery |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `lint_circuit` | Finds electrical mistakes ERC does not see, in the whole project the sheet belongs to: supply pin fed only through a capacitor, feedback pin on... | `quality` |
+| `list_blocks`  | Lists the ready-made circuit blocks for place_block: purpose, nets (ports), values with defaults and formulas, size.                               | `quality` |
+| `place_block`  | Draws one ready-made sub-circuit with parts, wires, power symbols, labels and heading, and checks it with KiCad's netlist and ERC; if a check...   | `quality` |
 
 ---
 
@@ -660,6 +684,18 @@ _Source: `src/tools/safety.ts`_
 
 ---
 
+## schematic-autowire.ts (3 tools)
+
+_Source: `src/tools/schematic-autowire.ts`_
+
+| Tool          | Description                                                                                                                                         | Discovery         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `wire_nets`   | Draw the wires of one or more nets: say which pins belong together, the server finds the way and checks the result against KiCad's netlist (on a... | `schematic_batch` |
+| `check_nets`  | Compare intended nets with KiCad's netlist of the whole project, by pins, not by names.                                                             | `schematic_batch` |
+| `unwire_nets` | Remove drawn connections by net or pin.                                                                                                             | `schematic_batch` |
+
+---
+
 ## schematic-net.ts (6 tools)
 
 _Source: `src/tools/schematic-net.ts`_
@@ -672,6 +708,29 @@ _Source: `src/tools/schematic-net.ts`_
 | `list_buses`           | List bus segments (start/end/lengthMm), bus entries (at/size), parsed bus_alias definitions, and bus-vector-style labels (names containing '[' and... | `schematic_net` |
 | `add_junction`         | Add a junction at (x, y) in a .kicad_sch file.                                                                                                        | `schematic_net` |
 | `rename_schematic_net` | Rename the quoted name of matching top-level label/global_label/hierarchical_label nodes (S-expression aware; other file content is preserved).       | `schematic_net` |
+
+---
+
+## schematic-restructure.ts (3 tools)
+
+_Source: `src/tools/schematic-restructure.ts`_
+
+| Tool              | Description                                                                            | Discovery             |
+| ----------------- | -------------------------------------------------------------------------------------- | --------------------- |
+| `clean_schematic` | (no description in source)                                                             | `schematic_layout`    |
+| `edit_sheet`      | Move, resize or rename a sheet block on its parent sheet, or point it to another file. | `schematic_hierarchy` |
+| `sync_sheet_pins` | (no description in source)                                                             | `schematic_hierarchy` |
+
+---
+
+## sourcing.ts (2 tools)
+
+_Source: `src/tools/sourcing.ts`_
+
+| Tool                     | Description                | Discovery |
+| ------------------------ | -------------------------- | --------- |
+| `source_schematic_parts` | (no description in source) | `jlcpcb`  |
+| `find_standard_values`   | (no description in source) | `jlcpcb`  |
 
 ---
 
@@ -702,73 +761,78 @@ _Source: `src/tools/verification.ts`_
 
 ## Summary by source file
 
-| Source file              | Section                                           | Tools   |
-| ------------------------ | ------------------------------------------------- | ------- |
-| `project.ts`             | Project and Board Files                           | 12      |
-| `board.ts`               | Board Management                                  | 22      |
-| `component.ts`           | Component Management                              | 27      |
-| `routing.ts`             | Routing                                           | 19      |
-| `design-rules.ts`        | Design Rules and DRC                              | 9       |
-| `export.ts`              | Export and Fabrication Output                     | 27      |
-| `schematic.ts`           | Schematic                                         | 50      |
-| `schematic-batch.ts`     | Schematic Batch Operations                        | 9       |
-| `schematic-hierarchy.ts` | Hierarchical Sheets                               | 5       |
-| `variants.ts`            | Assembly Variants                                 | 5       |
-| `schematic-layout.ts`    | Schematic Layout and Cosmetics                    | 5       |
-| `schematic-sheet.ts`     | Schematic Notes, No-Connect Marks and Title Block | 7       |
-| `validation.ts`          | File Validation                                   | 2       |
-| `library.ts`             | Footprint Libraries and Library Tables            | 7       |
-| `library-symbol.ts`      | Symbol Libraries                                  | 9       |
-| `footprint.ts`           | Footprint Creator                                 | 8       |
-| `symbol-creator.ts`      | Symbol Creator                                    | 8       |
-| `datasheet.ts`           | Datasheet Tools                                   | 2       |
-| `jlcpcb-api.ts`          | JLCPCB Integration                                | 5       |
-| `parts-registry.ts`      | Parts Registry                                    | 3       |
-| `freerouting.ts`         | Freerouting Autorouter                            | 4       |
-| `eagle.ts`               | Eagle Import                                      | 1       |
-| `pcb-import.ts`          | PCB Import                                        | 1       |
-| `ui.ts`                  | KiCad UI and Backend                              | 3       |
-| `router.ts`              | Tool Discovery                                    | 3       |
-| `board-ops.ts`           | board-ops.ts                                      | 5       |
-| `digikey-api.ts`         | digikey-api.ts                                    | 3       |
-| `gui-driver.ts`          | gui-driver.ts                                     | 12      |
-| `libcheck.ts`            | libcheck.ts                                       | 3       |
-| `manufacturing.ts`       | manufacturing.ts                                  | 3       |
-| `netclass.ts`            | netclass.ts                                       | 4       |
-| `quality.ts`             | quality.ts                                        | 32      |
-| `remediate.ts`           | remediate.ts                                      | 3       |
-| `safety.ts`              | safety.ts                                         | 5       |
-| `schematic-net.ts`       | schematic-net.ts                                  | 6       |
-| `toolboxes.ts`           | toolboxes.ts                                      | 3       |
-| `verification.ts`        | verification.ts                                   | 4       |
-| **Total**                |                                                   | **336** |
+| Source file                | Section                                           | Tools   |
+| -------------------------- | ------------------------------------------------- | ------- |
+| `project.ts`               | Project and Board Files                           | 12      |
+| `board.ts`                 | Board Management                                  | 22      |
+| `component.ts`             | Component Management                              | 27      |
+| `routing.ts`               | Routing                                           | 19      |
+| `design-rules.ts`          | Design Rules and DRC                              | 9       |
+| `export.ts`                | Export and Fabrication Output                     | 27      |
+| `schematic.ts`             | Schematic                                         | 51      |
+| `schematic-batch.ts`       | Schematic Batch Operations                        | 9       |
+| `schematic-hierarchy.ts`   | Hierarchical Sheets                               | 5       |
+| `variants.ts`              | Assembly Variants                                 | 5       |
+| `schematic-layout.ts`      | Schematic Layout and Cosmetics                    | 5       |
+| `schematic-sheet.ts`       | Schematic Notes, No-Connect Marks and Title Block | 7       |
+| `validation.ts`            | File Validation                                   | 2       |
+| `library.ts`               | Footprint Libraries and Library Tables            | 7       |
+| `library-symbol.ts`        | Symbol Libraries                                  | 9       |
+| `footprint.ts`             | Footprint Creator                                 | 8       |
+| `symbol-creator.ts`        | Symbol Creator                                    | 8       |
+| `datasheet.ts`             | Datasheet Tools                                   | 2       |
+| `jlcpcb-api.ts`            | JLCPCB Integration                                | 5       |
+| `parts-registry.ts`        | Parts Registry                                    | 3       |
+| `freerouting.ts`           | Freerouting Autorouter                            | 4       |
+| `eagle.ts`                 | Eagle Import                                      | 1       |
+| `pcb-import.ts`            | PCB Import                                        | 1       |
+| `ui.ts`                    | KiCad UI and Backend                              | 3       |
+| `router.ts`                | Tool Discovery                                    | 3       |
+| `board-layout.ts`          | board-layout.ts                                   | 2       |
+| `board-ops.ts`             | board-ops.ts                                      | 5       |
+| `circuit.ts`               | circuit.ts                                        | 3       |
+| `digikey-api.ts`           | digikey-api.ts                                    | 3       |
+| `gui-driver.ts`            | gui-driver.ts                                     | 12      |
+| `libcheck.ts`              | libcheck.ts                                       | 3       |
+| `manufacturing.ts`         | manufacturing.ts                                  | 3       |
+| `netclass.ts`              | netclass.ts                                       | 4       |
+| `quality.ts`               | quality.ts                                        | 32      |
+| `remediate.ts`             | remediate.ts                                      | 3       |
+| `safety.ts`                | safety.ts                                         | 5       |
+| `schematic-autowire.ts`    | schematic-autowire.ts                             | 3       |
+| `schematic-net.ts`         | schematic-net.ts                                  | 6       |
+| `schematic-restructure.ts` | schematic-restructure.ts                          | 3       |
+| `sourcing.ts`              | sourcing.ts                                       | 2       |
+| `toolboxes.ts`             | toolboxes.ts                                      | 3       |
+| `verification.ts`          | verification.ts                                   | 4       |
+| **Total**                  |                                                   | **350** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 336 of the 336 registered tools.
+These are the categories `search_tools` searches. They cover 350 of the 350 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
 | `board`                    | 18            |
-| `component`                | 23            |
+| `component`                | 25            |
 | `export`                   | 27            |
 | `drc`                      | 10            |
-| `schematic`                | 46            |
+| `schematic`                | 47            |
 | `library`                  | 9             |
 | `symbol_library`           | 17            |
 | `symbol_pins`              | 3             |
-| `schematic_hierarchy`      | 7             |
-| `schematic_layout`         | 13            |
-| `schematic_batch`          | 6             |
+| `schematic_hierarchy`      | 9             |
+| `schematic_layout`         | 14            |
+| `schematic_batch`          | 9             |
 | `routing`                  | 16            |
 | `autoroute`                | 4             |
 | `variants`                 | 5             |
 | `validation`               | 2             |
-| `quality`                  | 32            |
+| `quality`                  | 35            |
 | `verification`             | 4             |
 | `footprint`                | 6             |
 | `import`                   | 2             |
-| `jlcpcb`                   | 7             |
+| `jlcpcb`                   | 9             |
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
@@ -779,6 +843,6 @@ These are the categories `search_tools` searches. They cover 336 of the 336 regi
 | `netclass`                 | 4             |
 | `libcheck`                 | 3             |
 | `remediate`                | 3             |
-| **Indexed total**          | **336**       |
+| **Indexed total**          | **350**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **336**       |
+| **Registered total**       | **350**       |

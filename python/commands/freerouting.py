@@ -4,7 +4,8 @@ Freerouting autoroute integration for KiCAD MCP Server.
 Exports the board to Specctra DSN format, runs Freerouting CLI,
 and imports the routed SES file back into the board.
 
-Supports two execution modes:
+Supports three execution modes:
+  - Native: a freerouting executable without Java (FREEROUTING_CLI, PATH, ~/.local/bin)
   - Direct: java -jar freerouting.jar (Java version read from the JAR; 2.x needs 21+)
   - Docker: docker run eclipse-temurin:<that version>-jre (requires Docker)
 """
@@ -21,6 +22,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from commands.board_check import drc_summary
 from utils.project_netclasses import apply_net_classes_to_board, load_project_net_classes
 from utils.project_settings_guard import preserve_project_settings
 from utils.subprocess_flags import windows_no_console_flags
@@ -41,6 +43,57 @@ DEFAULT_REQUIRED_JAVA = 21
 # runs to surface a better result than any single fixed value. Ported from
 # morningfire-pcb-automation/scripts/routing/freeroute_runner.py.
 DEFAULT_PASS_SCHEDULE = [50, 60, 65, 70, 75, 80, 85, 90, 55, 95]
+
+
+def _is_native_router(path: Optional[str]) -> bool:
+    """Whether *path* is a Freerouting program that starts by itself, not a .jar."""
+    if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        return False
+    if path.lower().endswith(".jar"):
+        return False
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) != b"PK\x03\x04"  # a jar is a zip file
+    except OSError:
+        return False
+
+
+def _find_native_router() -> Optional[str]:
+    """The native Freerouting program: FREEROUTING_CLI, then PATH, then ~/.local/bin."""
+    named = os.environ.get("FREEROUTING_CLI")
+    if named:
+        named = os.path.expanduser(named)
+        return named if _is_native_router(named) else None
+    local = os.path.join(os.path.expanduser("~"), ".local", "bin")
+    for name in ("freerouting", "freerouting-cli"):
+        for found in (shutil.which(name), os.path.join(local, name)):
+            if found and _is_native_router(found):
+                return found
+    return None
+
+
+def _choose_router(requested: Optional[str]) -> str:
+    """Path of the Freerouting to run: a jar or a native program.
+
+    What the caller names wins, then FREEROUTING_JAR when that file exists, then
+    FREEROUTING_CLI, then a jar at the default place, then a native program that is
+    installed. When there is none, the default jar path comes back for the error text.
+    """
+    if requested:
+        return os.path.expanduser(str(requested))
+    jar_named = bool(os.environ.get("FREEROUTING_JAR"))
+    jar_there = os.path.isfile(DEFAULT_FREEROUTING_JAR)
+    if jar_there and (jar_named or not os.environ.get("FREEROUTING_CLI")):
+        return DEFAULT_FREEROUTING_JAR
+    return _find_native_router() or DEFAULT_FREEROUTING_JAR
+
+
+def _router_missing_text(jar_path: str) -> str:
+    return (
+        f"Expected at: {jar_path}. Install the native program as ~/.local/bin/freerouting "
+        "(or name it in FREEROUTING_CLI), or download the jar from "
+        "https://github.com/freerouting/freerouting/releases and set FREEROUTING_JAR."
+    )
 
 
 def _jar_required_java(jar_path: str) -> int:
@@ -1098,6 +1151,10 @@ def _build_freerouting_cmd(
     if job_timeout:
         extra.append(f"--router.job_timeout={_hms(job_timeout)}")
     extra += list(router_args or [])
+    if _is_native_router(jar_path):
+        design = ["-de", dsn_path, *(design_files or [])]
+        run = ["-do", ses_path, "--gui.enabled=false", "-mp", str(passes)]
+        return [jar_path, *design, *run, *extra]
     required_java = _jar_required_java(jar_path)
     if use_docker:
         docker_exe = _find_docker()
@@ -1220,6 +1277,24 @@ def _trim_shared_freerouting_log(max_bytes: int = 5 * 1024 * 1024) -> None:
                 pass
     except OSError:
         pass
+
+
+def _net_progress(board, drc: Dict[str, Any]) -> Dict[str, Any]:
+    """How many nets with two or more pads are complete: {"total", "routed", "open"}."""
+    pads: Dict[str, int] = {}
+    try:
+        for fp in board.GetFootprints():
+            for pad in fp.Pads():
+                name = str(pad.GetNetname())
+                if name:
+                    pads[name] = pads.get(name, 0) + 1
+    except (AttributeError, TypeError):
+        return {}
+    nets = {n for n, count in pads.items() if count > 1}
+    if "openNets" not in drc:
+        return {"total": len(nets)}
+    open_nets = sorted(set(drc["openNets"]) & nets)
+    return {"total": len(nets), "routed": len(nets) - len(open_nets), "open": open_nets}
 
 
 def _score_ses(ses_text: str, target_nets: Iterable[str]) -> Dict[str, Any]:
@@ -1480,10 +1555,12 @@ class FreeroutingCommands:
             logger.warning(f"Edge-clearance keepout adjustment skipped: {e}")
 
     def _resolve_execution_mode(self, jar_path: str) -> Dict[str, Any]:
-        """Determine how to run Freerouting: direct or docker.
+        """Determine how to run Freerouting: native, direct or docker.
 
         Returns dict with 'mode', 'use_docker', or 'error'.
         """
+        if _is_native_router(jar_path):
+            return {"mode": "native", "use_docker": False}
         required = _jar_required_java(jar_path)
         java_exe = _find_java(required)
         if java_exe and _java_version_ok(java_exe, required):
@@ -1564,7 +1641,7 @@ class FreeroutingCommands:
                 "errorDetails": ("Provide boardPath or open a project first"),
             }
 
-        jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
+        jar_path = _choose_router(params.get("freeroutingJar"))
         timeout = params.get("timeout", 300)
         passes = params.get("maxPasses", 20)
 
@@ -1594,11 +1671,7 @@ class FreeroutingCommands:
             return {
                 "success": False,
                 "message": "Freerouting JAR not found",
-                "errorDetails": (
-                    f"Expected at: {jar_path}. Download from "
-                    "https://github.com/freerouting/freerouting/"
-                    "releases or set FREEROUTING_JAR env var."
-                ),
+                "errorDetails": _router_missing_text(jar_path),
             }
 
         # Determine execution mode
@@ -1776,6 +1849,8 @@ class FreeroutingCommands:
 
         # Step 2: Run Freerouting (single or multiple attempts)
         mode_label = "docker" if use_docker else "direct"
+        if _is_native_router(jar_path):
+            mode_label = "native"
         job_timeout = _router_time_budget(timeout, params.get("jobTimeout"))
         try:
             router_args = _router_setting_args(
@@ -2048,11 +2123,20 @@ class FreeroutingCommands:
         tracks = self.board.GetTracks()
         track_count = 0
         via_count = 0
+        length_nm = 0
         for t in tracks:
             if t.GetClass() == "PCB_VIA":
                 via_count += 1
             else:
                 track_count += 1
+                try:
+                    length_nm += int(t.GetLength())
+                except (TypeError, ValueError):
+                    pass
+        # What is still open and what DRC says, from the file just saved.
+        drc: Dict[str, Any] = {"notVerified": "the board file was not found"}
+        if os.path.isfile(board_path):
+            drc = drc_summary(board_path)
 
         response: Dict[str, Any] = {
             "success": True,
@@ -2075,7 +2159,10 @@ class FreeroutingCommands:
             "board_stats": {
                 "tracks": track_count,
                 "vias": via_count,
+                "trackLengthMm": round(length_nm / 1e6, 1),
             },
+            "drc": drc,
+            "nets": _net_progress(self.board, drc),
             "netClasses": netclass_report,
             # Vias whose padstack drill the import reset to their net's class drill, put back:
             # {"count", "changes"} (see _VIA_PADSTACK_RE).
@@ -2308,7 +2395,17 @@ class FreeroutingCommands:
 
     def check_freerouting(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Check if Freerouting and Java/Docker are available."""
-        jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
+        jar_path = _choose_router(params.get("freeroutingJar"))
+        if _is_native_router(jar_path):
+            return {
+                "success": True,
+                "message": f"Freerouting is ready: native program {jar_path}",
+                "java": {"found": False, "needed": False},
+                "docker": {"needed": False},
+                "freerouting": {"jar_found": False, "jar_path": None, "native_path": jar_path},
+                "execution_mode": "native",
+                "ready": True,
+            }
 
         # Check local Java against the release the JAR was built for
         required = _jar_required_java(jar_path)
@@ -2343,9 +2440,21 @@ class FreeroutingCommands:
         elif has_docker:
             mode = "docker"
 
+        if ready:
+            via = f"Java ({java_exe})" if java_ok else "Docker"
+            message = f"Freerouting is ready: {jar_path} through {via}"
+        elif not jar_exists:
+            message = (
+                f"Freerouting is NOT ready: no program found. {_router_missing_text(jar_path)}"
+            )
+        else:
+            message = (
+                f"Freerouting is NOT ready: {jar_path} needs Java {required}+ or Docker, "
+                f"found {java_version or 'neither'}"
+            )
         return {
             "success": True,
-            "message": "Freerouting dependency check",
+            "message": message,
             "java": {
                 "found": java_exe is not None,
                 "path": java_exe,

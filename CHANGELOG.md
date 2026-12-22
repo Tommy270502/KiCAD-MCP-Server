@@ -6,6 +6,29 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Schematics are wired by pin names.** New: `wire_nets` (finds the way, draws
+  it and compares KiCad's netlist before keeping it), `unwire_nets`,
+  `check_nets` (intended against real nets) and `batch_add_wires`.
+- **Circuit check and ready-made blocks.** New: `lint_circuit` for faults ERC
+  cannot see, also part of `design_review`; `place_block` and `list_blocks`
+  draw 13 standard circuits with wires.
+- **Sheet tools.** New: `clean_schematic` removes leftovers of earlier edits,
+  `edit_sheet` and `sync_sheet_pins` change sheet blocks. Sheets and their pins
+  snap to the grid. `move_schematic_component` and
+  `delete_schematic_component` take several parts; deleting a part also
+  deletes its no-connect marks.
+- **Part sourcing.** New: `source_schematic_parts` for a whole schematic and
+  `find_standard_values`. The JLCPCB search understands values and ratings and
+  lists Basic parts first; `audit_bom` reads a schematic too and names cheaper
+  equal parts.
+- **Board layout.** New: `place_parts` places by relation, `setup_board` sets
+  outline, rules, classes and pours in one call. `suggest_placement` was
+  rewritten and refuses a result with overlaps. `autoroute` also runs a native
+  Freerouting program.
+- **Replies are plain text lines instead of JSON** for nearly all tools, with
+  complete lists. `KICAD_MCP_JSON_REPLIES=1` brings JSON back. `run_erc` names
+  every pin and checks from the root sheet.
+
 - **Notes, no-connect marks and the title block can be edited.** New:
   `edit_schematic_text`, `delete_schematic_text`, `list_no_connects`,
   `move_no_connect`, `delete_no_connect`, `get_schematic_title_block` and

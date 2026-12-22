@@ -11,8 +11,10 @@ import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
+from commands.part_search import PartSearch
+from commands.part_values import footprints_for
 from utils.platform_helper import PlatformHelper
 
 logger = logging.getLogger("kicad_interface")
@@ -66,6 +68,7 @@ class JLCPCBPartsManager:
                 on Linux). See PlatformHelper.get_data_dir() for platform paths.
         """
         self.conn: Optional[sqlite3.Connection] = None
+        self._read_only = False
         self.db_path = db_path or ""
 
         if db_path is None:
@@ -85,7 +88,8 @@ class JLCPCBPartsManager:
             self.db_path = db_path
 
         try:
-            self._init_database()
+            if not self._open_read_only():
+                self._init_database()
         except sqlite3.OperationalError as exc:
             logger.warning(
                 "Cannot open JLCPCB parts database at %s: %s. "
@@ -94,8 +98,37 @@ class JLCPCBPartsManager:
                 exc,
             )
 
+    def _open_read_only(self) -> bool:
+        """Open a finished database for reading only; False when there is none.
+
+        A search must not be able to change the catalogue, and opening it for
+        writing would also wait for (or block) a running import.
+        """
+        if not self.db_path or not os.path.isfile(self.db_path):
+            return False
+        conn = None
+        try:
+            uri = Path(self.db_path).resolve().as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+            conn.row_factory = sqlite3.Row
+            conn.execute("SELECT lcsc FROM components LIMIT 1").fetchone()
+            conn.execute("SELECT rowid FROM components_fts LIMIT 1").fetchone()
+        except sqlite3.Error:
+            if conn is not None:
+                conn.close()
+            return False
+        self.conn, self._read_only = conn, True
+        return True
+
+    def _make_writable(self) -> None:
+        """Reopen for an import when the database was opened for reading only."""
+        if self._read_only:
+            self.close()
+            self._init_database()
+
     def _init_database(self) -> None:
         """Initialize SQLite database with schema"""
+        self._read_only = False
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row  # Return rows as dicts
 
@@ -156,6 +189,7 @@ class JLCPCBPartsManager:
         if self.conn is None:
             logger.warning("JLCPCB database not available — skipping import_parts")
             return
+        self._make_writable()
         cursor = self.conn.cursor()
         imported = 0
         skipped = 0
@@ -238,6 +272,7 @@ class JLCPCBPartsManager:
         if self.conn is None:
             logger.warning("JLCPCB database not available — skipping import_jlcsearch_parts")
             return
+        self._make_writable()
         cursor = self.conn.cursor()
         imported = 0
         skipped = 0
@@ -329,7 +364,9 @@ class JLCPCBPartsManager:
         limit: int = 20,
     ) -> List[Dict]:
         """
-        Search for parts with filters
+        Search for parts that have every word of the query, Basic parts first.
+
+        ``PartSearch.search`` reads values and ratings; this is the plain text search.
 
         Args:
             query: Free-text search (searches description, mfr part, LCSC)
@@ -386,7 +423,10 @@ class JLCPCBPartsManager:
         if in_stock:
             sql_parts.append("AND stock > 0")
 
-        sql_parts.append("LIMIT ?")
+        sql_parts.append(
+            "ORDER BY CASE library_type WHEN 'Basic' THEN 0 WHEN 'Preferred' THEN 1 ELSE 2 END, "
+            "stock DESC LIMIT ?"
+        )
         params.append(limit)
 
         sql = " ".join(sql_parts)
@@ -460,53 +500,23 @@ class JLCPCBPartsManager:
             "db_path": self.db_path,
         }
 
-    def map_package_to_footprint(self, package: str) -> List[str]:
+    def map_package_to_footprint(self, package: str, kind: str = "") -> List[str]:
         """
         Map JLCPCB package name to KiCAD footprint(s)
 
         Args:
             package: JLCPCB package name (e.g., "0603", "SOT-23")
+            kind: R, C, L, LED ... to get only that library's footprint for a chip size
 
         Returns:
             List of possible KiCAD footprint library refs
         """
-        # Load mapping from JSON file or use defaults
-        mappings = {
-            "0402": [
-                "Resistor_SMD:R_0402_1005Metric",
-                "Capacitor_SMD:C_0402_1005Metric",
-                "LED_SMD:LED_0402_1005Metric",
-            ],
-            "0603": [
-                "Resistor_SMD:R_0603_1608Metric",
-                "Capacitor_SMD:C_0603_1608Metric",
-                "LED_SMD:LED_0603_1608Metric",
-            ],
-            "0805": ["Resistor_SMD:R_0805_2012Metric", "Capacitor_SMD:C_0805_2012Metric"],
-            "1206": ["Resistor_SMD:R_1206_3216Metric", "Capacitor_SMD:C_1206_3216Metric"],
-            "SOT-23": ["Package_TO_SOT_SMD:SOT-23", "Package_TO_SOT_SMD:SOT-23-3"],
-            "SOT-23-5": ["Package_TO_SOT_SMD:SOT-23-5"],
-            "SOT-23-6": ["Package_TO_SOT_SMD:SOT-23-6"],
-            "SOIC-8": ["Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"],
-            "SOIC-16": ["Package_SO:SOIC-16_3.9x9.9mm_P1.27mm"],
-            "QFN-20": ["Package_DFN_QFN:QFN-20-1EP_4x4mm_P0.5mm_EP2.5x2.5mm"],
-            "QFN-32": ["Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm"],
-        }
-
-        # Normalize package name
-        package_normalized = package.strip().upper()
-
-        for key, footprints in mappings.items():
-            if key.upper() in package_normalized:
-                return footprints
-
-        return []
+        return footprints_for(package, kind)
 
     def suggest_alternatives(self, lcsc_number: str, limit: int = 5) -> List[Dict]:
         """
-        Find alternative parts similar to the given LCSC number
-
-        Prioritizes: cheaper price, higher stock, Basic library type
+        Parts that can replace the given one: same kind, value and package, ratings
+        and tolerance at least as good; Basic first.
 
         Args:
             lcsc_number: Reference LCSC part number
@@ -515,33 +525,10 @@ class JLCPCBPartsManager:
         Returns:
             List of alternative parts
         """
-        part = self.get_part_info(lcsc_number)
-        if not part:
+        if self.conn is None:
             return []
-
-        # Search for parts in same category with same package
-        alternatives = self.search_parts(
-            category=part["subcategory"], package=part["package"], in_stock=True, limit=limit * 3
-        )
-
-        # Filter out the original part
-        alternatives = [p for p in alternatives if p["lcsc"] != lcsc_number]
-
-        # Sort by: Basic first, then by price, then by stock
-        def sort_key(p: Dict[str, Any]) -> Tuple[int, float, int]:
-            is_basic = 1 if p.get("library_type") == "Basic" else 0
-            try:
-                prices = json.loads(p.get("price_json", "[]"))
-                price = float(prices[0].get("price", 999)) if prices else 999
-            except:
-                price = 999
-            stock = p.get("stock", 0)
-
-            return (-is_basic, price, -stock)
-
-        alternatives.sort(key=sort_key)
-
-        return alternatives[:limit]
+        result = PartSearch(self).alternatives(lcsc_number, limit)
+        return list(result.get("alternatives", []))
 
     def close(self) -> None:
         """Close database connection"""

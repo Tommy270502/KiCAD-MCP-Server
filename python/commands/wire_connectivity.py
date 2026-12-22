@@ -513,6 +513,39 @@ def _find_pins_on_net(
     return pins
 
 
+def _net_name_on(
+    points: Any,
+    point_to_label: Dict[Tuple[int, int], str],
+    label_to_points: Dict[str, List[Tuple[int, int]]],
+) -> Optional[str]:
+    """The net name given by a label or a power symbol on one of *points*.
+
+    A PWR_FLAG stands in ``point_to_label`` only, as something a wire may end on.
+    It is a mark for the ERC and names no net.
+    """
+    for pt in points:
+        name = point_to_label.get(pt)
+        if name is not None and name in label_to_points:
+            return name
+    return None
+
+
+def _power_symbols_on(points: Set[Tuple[int, int]], schematic_path: Any) -> List[Dict[str, str]]:
+    """Power symbols and PWR_FLAGs standing on *points*: reference and symbol."""
+    from commands.placed_parts import read_parts
+
+    try:
+        parts = read_parts(Path(schematic_path))
+    except Exception as e:
+        logger.debug(f"Power symbols of {schematic_path} not read: {e}")
+        return []
+    return [
+        {"reference": part.reference, "symbol": part.symbol}
+        for part in parts
+        if part.is_power and any(pin.point in points for pin in part.pins)
+    ]
+
+
 def get_wire_connections(
     schematic: Any, schematic_path: str, x_mm: float, y_mm: float
 ) -> Optional[Dict]:
@@ -554,12 +587,7 @@ def get_wire_connections(
         return None
 
     # Resolve net name: first label anchor that falls on this net's IU points
-    net: Optional[str] = None
-    for pt in net_points:
-        label = point_to_label.get(pt)
-        if label is not None:
-            net = label
-            break
+    net = _net_name_on(net_points, point_to_label, label_to_points)
 
     wires_out = [
         {
@@ -579,7 +607,11 @@ def get_wire_connections(
         return {"net": net, "pins": [], "wires": wires_out, "query_point": query_point}
 
     pins = _find_pins_on_net(net_points, schematic_path, schematic)
-    return {"net": net, "pins": pins, "wires": wires_out, "query_point": query_point}
+    result = {"net": net, "pins": pins, "wires": wires_out, "query_point": query_point}
+    power = _power_symbols_on(net_points, schematic_path)
+    if power:
+        result["powerSymbols"] = power
+    return result
 
 
 def count_pins_on_net(
@@ -761,10 +793,10 @@ def get_net_at_point(
     position = {"x": x_mm, "y": y_mm}
 
     # Build label map from schematic
-    point_to_label, _ = _parse_virtual_connections(schematic, schematic_path)
+    point_to_label, label_to_points = _parse_virtual_connections(schematic, schematic_path)
 
     # Check if query point is exactly on a net label / power symbol position
-    label_name = point_to_label.get(query_iu)
+    label_name = _net_name_on([query_iu], point_to_label, label_to_points)
     if label_name is not None:
         return {"net_name": label_name, "position": position, "source": "net_label"}
 
@@ -784,12 +816,7 @@ def get_net_at_point(
                 label_to_points=None,
             )
             if visited is not None:
-                net: Optional[str] = None
-                if net_points:
-                    for pt in net_points:
-                        net = point_to_label.get(pt)
-                        if net is not None:
-                            break
+                net = _net_name_on(net_points or (), point_to_label, label_to_points)
                 return {"net_name": net, "position": position, "source": "wire_endpoint"}
 
     return {"net_name": None, "position": position, "source": None}

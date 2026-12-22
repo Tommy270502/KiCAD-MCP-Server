@@ -28,7 +28,7 @@ import math
 import re
 import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import sexpdata
 from utils.sheet_tree import sheet_chains, sheet_tree
@@ -1077,6 +1077,8 @@ def get_pattern(name: str) -> Dict[str, Any]:
 
 
 def parse_bom_csv(path: Path) -> Dict[str, Any]:
+    from commands.jlcpcb_package import LCSC_FIELDS  # imports this module
+
     with Path(path).open(newline="", encoding="utf-8-sig", errors="replace") as fh:
         reader = csv.DictReader(fh)
         if not reader.fieldnames:
@@ -1097,80 +1099,14 @@ def parse_bom_csv(path: Path) -> Dict[str, Any]:
             rows.append(
                 {
                     "designator": pick(row, "Designator", "Reference", "Ref", "Refs"),
-                    "value": pick(row, "Value", "Part"),
+                    "value": pick(row, "Value", "Part", "Comment"),
                     "footprint": pick(row, "Footprint", "Package"),
-                    "lcsc": pick(row, "LCSC", "LCSC Part #", "LCSC Number", "Manufacturer Part #"),
+                    "lcsc": pick(row, *LCSC_FIELDS, "LCSC Number"),
+                    "mpn": pick(row, "MPN", "Manufacturer Part #", "Manufacturer Part Number"),
                     "quantity": pick(row, "Quantity", "Qty"),
                 }
             )
     return {"success": True, "rows": rows, "columns": reader.fieldnames}
-
-
-def audit_bom_rows(
-    rows: List[Dict[str, Any]], lookup: Optional[Any] = None, quantity: int = 1
-) -> Dict[str, Any]:
-    issues: List[Dict[str, Any]] = []
-    seen: Dict[str, int] = {}
-    total_cost = 0.0
-    priced = 0
-    for row in rows:
-        ref = row.get("designator", "")
-        if not ref:
-            issues.append({"kind": "missing_designator", "row": row})
-            continue
-        seen[ref] = seen.get(ref, 0) + 1
-        if not row.get("footprint"):
-            issues.append({"kind": "missing_footprint", "reference": ref})
-        if not row.get("lcsc"):
-            issues.append(
-                {
-                    "kind": "missing_lcsc",
-                    "reference": ref,
-                    "detail": "Cannot verify JLCPCB stock/price without an LCSC number.",
-                }
-            )
-        elif lookup is not None:
-            info = lookup(row["lcsc"])
-            if info is None:
-                issues.append({"kind": "lcsc_not_found", "reference": ref, "lcsc": row["lcsc"]})
-            else:
-                if info.get("stock", 0) <= 0:
-                    issues.append({"kind": "out_of_stock", "reference": ref, "lcsc": row["lcsc"]})
-                if str(info.get("library_type", "")).lower() == "extended":
-                    issues.append(
-                        {
-                            "kind": "extended_part",
-                            "reference": ref,
-                            "lcsc": row["lcsc"],
-                            "detail": "Extended parts incur JLCPCB assembly setup fees.",
-                        }
-                    )
-                breaks = info.get("price_breaks") or []
-                if breaks:
-                    try:
-                        price = float(breaks[0].get("price", 0))
-                    except (TypeError, ValueError, AttributeError):
-                        price = 0.0
-                    if price > 0:
-                        total_cost += price * quantity
-                        priced += 1
-    duplicates = [ref for ref, count in seen.items() if count > 1]
-    if duplicates:
-        issues.append({"kind": "duplicate_designators", "references": duplicates})
-    return {
-        "success": True,
-        "rows_checked": len(rows),
-        "issues": issues,
-        "estimated_component_cost_usd": round(total_cost, 2) if lookup is not None else None,
-        "quantity_assumed": quantity,
-        "coverage": {
-            "lcsc_lookup": (
-                "available" if lookup is not None else "unavailable (pass the local JLCDB)"
-            ),
-            "priced_rows": priced,
-            "note": "Cost uses the first price break only and excludes assembly, shipping and taxes.",
-        },
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -1377,11 +1313,18 @@ GROUND_NET_NAMES = {"GND", "DGND", "AGND", "GNDA", "GNDD", "PGND", "EGND"}
 
 def _diagnose_erc(vtype: str, description: str) -> Tuple[str, str]:
     hay = f"{vtype} {description}".lower()
+    if "no_connect_dangling" in hay:
+        return (
+            "A no-connect mark (X) sits on no pin. It was left behind when its part was deleted "
+            "or moved; it is not a KiCad quirk.",
+            "Delete the mark: clean_schematic removes all of them, delete_no_connect one.",
+        )
     if "power" in hay and ("not_connected" in hay or "not_driven" in hay or "undriven" in hay):
         return (
-            "A power pin (VCC/VDD/...) is not connected to a driven power net.",
-            "Connect the pin to a power net with a power symbol / global label, or mark it "
-            "no-connect only if the datasheet says the pin may float.",
+            "A power pin is on a net without any power output pin: either nothing feeds the net, "
+            "or it is fed from outside (a connector) and KiCad cannot know that.",
+            "Wire the net to its source (regulator output, connector). A capacitor is not a "
+            "supply. Only if the net really is supplied from outside, add one PWR_FLAG on it.",
         )
     if "power" in hay and "multiple" in hay:
         return (
@@ -1437,29 +1380,48 @@ def _diagnose_erc(vtype: str, description: str) -> Tuple[str, str]:
     )
 
 
-def explain_erc_report(data: Dict[str, Any], limit: int = 50) -> Dict[str, Any]:
-    """Diagnose a parsed ``kicad-cli sch erc --format json`` report."""
-    raw: List[Dict[str, Any]] = list(data.get("violations", []) or [])
+def explain_erc_report(
+    data: Dict[str, Any],
+    limit: int = 50,
+    undriven: Optional[Callable[[str, str], Tuple[str, str]]] = None,
+) -> Dict[str, Any]:
+    """Diagnose a parsed ``kicad-cli sch erc --format json`` report.
+
+    *undriven(reference, pin number)* may give the cause and fix of one
+    power_pin_not_driven from the real circuit; empty strings keep the general text.
+    """
+    raw: List[Tuple[str, Dict[str, Any]]] = [("", v) for v in data.get("violations", []) or []]
     for sheet in data.get("sheets", []) or []:
-        raw.extend(sheet.get("violations", []) or [])
+        raw.extend((str(sheet.get("path", "")), v) for v in sheet.get("violations", []) or [])
     issues, counts, unmapped = [], {"error": 0, "warning": 0, "info": 0}, set()
-    for v in raw:
+    for sheet_path, v in raw:
         severity = str(v.get("severity", "error")).lower()
         if severity in counts:
             counts[severity] += 1
         vtype, description = str(v.get("type", "unknown")), str(v.get("description", ""))
         cause, fix = _diagnose_erc(vtype, description)
+        if vtype == "power_pin_not_driven" and undriven and len(issues) < limit:
+            for item in v.get("items", []) or []:
+                m = re.search(r"Symbol (\S+) .*?Pin (\S+)", str(item.get("description", "")))
+                found = undriven(m.group(1), m.group(2)) if m else ("", "")
+                if found[0]:
+                    cause, fix = found
+                    break
         if cause.startswith("KiCad flagged"):
             unmapped.add(vtype)
         locations = [
             {"description": it.get("description", ""), "pos": it.get("pos")}
             for it in v.get("items", []) or []
         ]
+        if vtype == "no_connect_dangling" and locations and locations[0]["pos"]:
+            at = locations[0]["pos"]
+            fix = f"{fix} It is on sheet {sheet_path or '/'} at ({at.get('x')}, {at.get('y')})."
         if len(issues) < limit:
             issues.append(
                 {
                     "severity": severity,
                     "type": vtype,
+                    "sheet": sheet_path,
                     "description": description,
                     "cause": cause,
                     "fix": fix,
@@ -1982,12 +1944,17 @@ def summarize_preflight(checks: Dict[str, Any]) -> Dict[str, Any]:
 
     ``ok`` = every check passed; ``degraded`` = only optional checks failed
     (work is possible, some tools unavailable); ``blocked`` = a required
-    check failed (mutations must not be attempted).
+    check failed (mutations must not be attempted). A feature that is switched
+    off by choice (``by_choice``) is named in ``off`` and degrades nothing.
     """
     blocking: List[str] = []
     degraded: List[str] = []
+    off: List[str] = []
     for name, check in checks.items():
         if check.get("ok"):
+            continue
+        if check.get("by_choice"):
+            off.append(name)
             continue
         if check.get("required", True):
             blocking.append(name)
@@ -2000,6 +1967,7 @@ def summarize_preflight(checks: Dict[str, Any]) -> Dict[str, Any]:
         "checks": checks,
         "blocking": blocking,
         "degraded": degraded,
+        "off": off,
     }
 
 
@@ -2078,6 +2046,13 @@ def summarize_review(sections: Dict[str, Any], mode: str = "review") -> Dict[str
             flag("erc", "error", "erc_errors", f"{erc['errors']} ERC error(s)")
         if erc.get("warnings", 0):
             flag("erc", "warning", "erc_warnings", f"{erc['warnings']} ERC warning(s)")
+
+    lint = section("lint") if "lint" in sections else {}
+    if lint.get("ran"):
+        if lint.get("errors", 0):
+            flag("lint", "error", "lint_errors", f"{lint['errors']} circuit error(s)")
+        if lint.get("warnings", 0):
+            flag("lint", "warning", "lint_warnings", f"{lint['warnings']} circuit warning(s)")
 
     drc = section("drc") if "drc" in sections else {}
     if drc.get("ran"):

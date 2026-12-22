@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Tuple
 import sexpdata
 from commands.dynamic_symbol_loader import DynamicSymbolLoader
 from commands.pin_locator import PinLocator
+from commands.placed_parts import read_parts
 from commands.schematic_field_placer import place_names
 from commands.schematic_text_utils import (
     _extract_property_position,
@@ -30,6 +31,7 @@ from commands.schematic_text_utils import (
     _straight_ahead,
 )
 from commands.wire_manager import REPLACE_TOLERANCE_MM, WireManager
+from utils.points import POSITION_SHAPES, xy
 from utils.power_reference import resolve_placement_reference
 from utils.symbol_instances import add_missing_instances, instance_report
 
@@ -91,6 +93,7 @@ class SchematicBatchCommands:
 
             results: List[Dict[str, Any]] = []
             errors: List[Dict[str, Any]] = []
+            unplaced: List[str] = []
 
             for index, comp in enumerate(components):
                 symbol = comp.get("symbol", "")
@@ -128,11 +131,19 @@ class SchematicBatchCommands:
                 assert reference is not None
                 value = comp.get("value", sym_name)
                 footprint = comp.get("footprint", "")
-                pos = comp.get("position", {})
-                x = (pos.get("x", 0) if isinstance(pos, dict) else 0) + origin_x
-                y = (pos.get("y", 0) if isinstance(pos, dict) else 0) + origin_y
+                pos = xy(comp.get("position")) if comp.get("position") else [0, 0]
+                if pos is None:
+                    errors.append(
+                        {
+                            "index": index,
+                            "symbol": symbol,
+                            "reference": reference,
+                            "error": f"position must be {POSITION_SHAPES} in mm",
+                        }
+                    )
+                    continue
+                x, y = pos[0] + origin_x, pos[1] + origin_y
                 rotation = comp.get("rotation", 0)
-                include_pins = comp.get("includePins", False)
                 # Multi-unit parts place one unit per entry, all sharing the
                 # reference. Without this the batch could only ever place unit 1,
                 # so an FPGA split into five units had to go in one call per unit
@@ -160,8 +171,11 @@ class SchematicBatchCommands:
                         "reference": reference,
                         "symbol": symbol,
                         "unit": unit,
+                        "requested_position": {"x": x, "y": y},
                         "snapped_position": {"x": _snap(x), "y": _snap(y)},
                     }
+                    if not comp.get("position"):
+                        unplaced.append(reference)
                     entry.update(instance_report(loader.placed_instances))
 
                     if footprint and self.iface.footprint_library.find_footprint(footprint) is None:
@@ -171,27 +185,6 @@ class SchematicBatchCommands:
                             "Use search_footprints to find a valid footprint string."
                         )
 
-                    locator._schematic_cache.pop(str(schematic_file), None)
-                    all_pins = locator.get_all_symbol_pins(schematic_file, reference) or {}
-
-                    if include_pins:
-                        pins_def = locator.get_symbol_pins(schematic_file, symbol) or {}
-                        pins = {
-                            pin_num: {
-                                "x": coords[0],
-                                "y": coords[1],
-                                "name": pins_def.get(str(pin_num), {}).get("name", str(pin_num)),
-                            }
-                            for pin_num, coords in all_pins.items()
-                        }
-                        entry["pins"] = pins
-                        if not pins:
-                            entry["pins_error"] = (
-                                f"Pin extraction returned no data for {reference} ({symbol}). "
-                                "Use get_schematic_pin_locations as a follow-up if needed."
-                            )
-
-                    entry["body_bbox"] = _bbox_from_pins(all_pins, _snap(x), _snap(y))
                     results.append(entry)
 
                 except Exception as e:
@@ -230,6 +223,8 @@ class SchematicBatchCommands:
                 if val_pos:
                     entry["value_position"] = val_pos
 
+            parts = self._report_pins(schematic_file, results, components)
+
             placement_bbox = None
             bbs = [r["body_bbox"] for r in results if "body_bbox" in r]
             if bbs:
@@ -243,11 +238,18 @@ class SchematicBatchCommands:
             response: Dict[str, Any] = {
                 "success": len(errors) == 0,
                 "added": results,
+                "parts": parts,
                 "errors": errors,
                 "added_count": len(results),
                 "error_count": len(errors),
                 "placement_bbox": placement_bbox,
             }
+            warnings: List[str] = []
+            if unplaced:
+                warnings.append(
+                    f"{', '.join(unplaced)}: no position was given, placed at the origin "
+                    f"({origin_x}, {origin_y}); move it with move_schematic_component"
+                )
             try:
                 from commands.schematic_analysis import open_pin_warnings, open_pins_on_wires
 
@@ -256,9 +258,11 @@ class SchematicBatchCommands:
                 )
                 if open_pins:
                     response["pinsPassedOver"] = open_pins
-                    response["warnings"] = open_pin_warnings(open_pins)
+                    warnings += open_pin_warnings(open_pins)
             except Exception as e:
                 logger.warning(f"Pins on wires in {schematic_file} not checked: {e}")
+            if warnings:
+                response["warnings"] = warnings
             return response
 
         except Exception as e:
@@ -267,6 +271,55 @@ class SchematicBatchCommands:
 
             logger.error(traceback.format_exc())
             return {"success": False, "message": str(e)}
+
+    @staticmethod
+    def _report_pins(
+        schematic_file: Path, results: List[Dict[str, Any]], components: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Pins and boxes of the parts just placed, from one reading of the sheet.
+
+        Adds ``pins`` (unless the component said ``includePins: false``) and
+        ``body_bbox`` to each entry; returns the parts in the order they were
+        asked for, for the reply.
+        """
+        try:
+            placed = {
+                (p.reference, p.unit): p
+                for p in read_parts(schematic_file, {r["reference"] for r in results})
+            }
+        except Exception as e:
+            logger.warning(f"Pins on {schematic_file} not read: {e}")
+            placed = {}
+        parts: List[Dict[str, Any]] = []
+        for entry in results:
+            part = placed.get((entry["reference"], entry["unit"]))
+            report: Dict[str, Any] = (
+                part.as_dict()
+                if part
+                else {
+                    "reference": entry["reference"],
+                    "symbol": entry["symbol"],
+                    "position": entry["snapped_position"],
+                    "pins": [],
+                }
+            )
+            pins = report["pins"]
+            at = entry["snapped_position"]
+            entry["body_bbox"] = _bbox_from_pins({p["number"]: p for p in pins}, at["x"], at["y"])
+            if not components[entry["index"]].get("includePins", True):
+                report["pins"] = []
+            elif pins:
+                entry["pins"] = {
+                    p["number"]: {k: v for k, v in p.items() if k != "number"} for p in pins
+                }
+            else:
+                entry["pins"] = {}
+                entry["pins_error"] = report["pins_error"] = (
+                    "its pins could not be read; try get_schematic_pin_locations"
+                )
+            report["requested"] = entry["requested_position"]
+            parts.append(report)
+        return parts
 
     def batch_edit_schematic_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Edit multiple components in one call via the single-component edit handler."""
@@ -438,6 +491,7 @@ class SchematicBatchCommands:
                 "newSymbol": new_symbol,
                 "position": {"x": old_x, "y": old_y, "rotation": use_rotation},
                 "pins": pins,
+                "parts": [p.as_dict() for p in read_parts(sch_file, {reference})],
                 "message": f"Replaced {reference} with {new_symbol} at ({old_x}, {old_y})",
             }
 
@@ -1068,6 +1122,7 @@ class SchematicBatchCommands:
                 ),
                 "added_count": add_result.get("added_count", 0),
                 "added": add_result.get("added", []),
+                "parts": add_result.get("parts", []),
                 "connected_count": len(conn_placed),
                 "connected": conn_placed,
                 "placement_bbox": add_result.get("placement_bbox"),

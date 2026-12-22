@@ -20,11 +20,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from commands import circuit_blocks, circuit_lint
 from commands import quality as q
+from commands.circuit_model import CircuitError, load_circuit
+from commands import sourcing
 from commands.jlcpcb_package import export_jlcpcb_package
 from commands.verification import board_pin_map
 from utils.erc_report import read_erc_report
 from utils.kicad_cli import resolve_kicad_cli
+from utils.project_netlist import project_root
 from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
@@ -116,6 +120,19 @@ def _run_drc(board_path: Path) -> Dict[str, Any]:
         "violation_count": len(violations),
         "cli_returncode": run.get("cli_returncode"),
     }
+
+
+def _undriven(schematic: Path, report: Dict[str, Any]) -> Any:
+    """What feeds the net of a power_pin_not_driven, or None if ERC has none of these."""
+    found = [v for s in report.get("sheets") or [] for v in s.get("violations") or []]
+    if not any(v.get("type") == "power_pin_not_driven" for v in found):
+        return None
+    try:
+        circuit = load_circuit(schematic)
+    except (CircuitError, OSError, ValueError) as exc:
+        logger.warning(f"explain_erc: the circuit could not be read: {exc}")
+        return None
+    return lambda ref, num: circuit_lint.explain_undriven(circuit, ref, num)
 
 
 def _run_erc_report(schematic_path: Path) -> Dict[str, Any]:
@@ -227,9 +244,16 @@ class QualityHandlersMixin:
             return _fail(str(exc))
 
     # -- placement / sync / routing evidence --------------------------------
+    def _board_file(self, params: Dict[str, Any]) -> Path:
+        """The board to read: ``boardPath``, else the one that is loaded."""
+        path = params.get("boardPath") or self._current_board_path()  # type: ignore[attr-defined]
+        if not path:
+            raise ValueError("no board is loaded: give boardPath, the absolute .kicad_pcb path")
+        return Path(path)
+
     def _handle_score_placement(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            return q.score_placement(Path(params["boardPath"]))
+            return q.score_placement(self._board_file(params))
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
 
@@ -276,15 +300,25 @@ class QualityHandlersMixin:
     # -- BOM -----------------------------------------------------------------
     def _handle_audit_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
+            parts = getattr(self, "jlcpcb_parts", None)
+            boards = max(1, int(params.get("quantity") or 1))
+            if params.get("schematicPath"):
+                _root, items, _left_out = sourcing.read_design(params["schematicPath"])
+                return sourcing.audit_items(parts, items, boards)
+            if not params.get("bomPath"):
+                return _fail(
+                    "give schematicPath (checks ratings against the rails too), e.g. "
+                    '{"schematicPath": "/home/me/demo/demo.kicad_sch"}, or bomPath of a CSV'
+                )
             parsed = q.parse_bom_csv(Path(params["bomPath"]))
             if not parsed.get("success"):
                 return parsed
-            lookup = None
-            parts = getattr(self, "jlcpcb_parts", None)
-            if parts is not None and getattr(parts, "conn", None) is not None:
-                lookup = parts.get_part_info
-            return q.audit_bom_rows(
-                parsed["rows"], lookup=lookup, quantity=int(params.get("quantity", 1))
+            return sourcing.audit_items(
+                parts,
+                sourcing.bom_items(parsed["rows"]),
+                boards,
+                nets_known=False,
+                nameless_rows=sum(not row["designator"] for row in parsed["rows"]),
             )
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
@@ -534,17 +568,41 @@ class QualityHandlersMixin:
             return _fail(str(exc))
 
     # -- diagnosis -------------------------------------------------------------
+    def _handle_lint_circuit(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return circuit_lint.lint_circuit(params)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("lint_circuit failed")
+            return _fail(f"not verified: the check stopped with {type(exc).__name__}: {exc}")
+
+    def _handle_list_blocks(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return circuit_blocks.list_blocks(params)
+
+    def _handle_place_block(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return circuit_blocks.place_block(params)
+        except Exception as exc:  # noqa: BLE001 - the sheet is only replaced as the last step
+            logger.exception("place_block failed")
+            return _fail(f"Nothing was written: {type(exc).__name__}: {exc}")
+
     def _handle_explain_erc(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
             schematic = Path(params["schematicPath"])
             if not schematic.is_file():
                 return _fail(f"Schematic not found: {schematic}")
-            run = _run_erc_report(schematic)
+            # A sub-sheet checked alone gives wrong results, as in run_erc.
+            root = project_root(schematic)
+            run = _run_erc_report(root)
             if not run.get("success"):
                 return _fail(
                     run.get("message", "ERC did not run"), cli_returncode=run.get("cli_returncode")
                 )
-            return q.explain_erc_report(run["report"], limit=int(params.get("limit", 50)))
+            report = q.explain_erc_report(
+                run["report"], int(params.get("limit", 50)), _undriven(root, run["report"])
+            )
+            if root.resolve() != schematic.resolve():
+                report["checkedFile"] = str(root)
+            return report
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
 
@@ -593,7 +651,7 @@ class QualityHandlersMixin:
 
     def _handle_audit_unrouted(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            return q.audit_unrouted(Path(params["boardPath"]), int(params.get("minPads", 2)))
+            return q.audit_unrouted(self._board_file(params), int(params.get("minPads", 2)))
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
 
@@ -655,6 +713,7 @@ class QualityHandlersMixin:
             checks["auto_snapshot"] = {
                 "ok": os.environ.get("KICAD_MCP_AUTO_SNAPSHOT") == "1",
                 "required": False,
+                "by_choice": True,
                 "detail": "KICAD_MCP_AUTO_SNAPSHOT=1 enables pre-mutation checkpoints",
             }
             parts = getattr(self, "jlcpcb_parts", None)
@@ -709,7 +768,9 @@ class QualityHandlersMixin:
             merged.update(update or {})
             target = q.profile_path(project)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(merged, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
+            target.write_text(
+                json.dumps(merged, indent=2, sort_keys=True), encoding="utf-8", newline="\n"
+            )
             return {"success": True, "profile": merged, "path": str(target)}
         except Exception as exc:  # noqa: BLE001
             return _fail(str(exc))
@@ -900,6 +961,16 @@ class QualityHandlersMixin:
                     "counts": erc["counts"],
                     "total_violations": erc["total_violations"],
                     "issues": erc["issues"][:20],
+                }
+            lint = run("lint", lambda: circuit_lint.lint_circuit({"schematicPath": schematic_path}))
+            if lint:
+                sections["lint"].update(
+                    errors=lint["counts"]["error"], warnings=lint["counts"]["warning"]
+                )
+                detail["lint"] = {
+                    "counts": lint["counts"],
+                    "findings": lint["findings"][:20],
+                    "more": max(0, len(lint["findings"]) - 20),
                 }
         if run_cli:
 

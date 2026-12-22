@@ -112,11 +112,15 @@ def _text(node: Any, tag: str, default: str = "") -> str:
 class Netlist:
     #: One entry per symbol: reference, value, footprint, uuid (the symbol's),
     #: path (``/sheet-uuid/.../symbol-uuid``, what a PCB footprint links by),
-    #: sheetname, sheetfile, fields ({name: value}), and the flags
+    #: sheetname, sheetfile, fields ({name: value}), symbol (``Device:R``), and the flags
     #: exclude_from_bom / exclude_from_pos_files / dnp / exclude_from_board.
     components: List[Dict[str, Any]] = field(default_factory=list)
     #: (reference, pin number) -> net name, escaped as pcbnew writes it
     pad_nets: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    #: (reference, pin number) -> pin name, for pins that have one
+    pin_names: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    #: (reference, pin number) -> (pin name, electrical type), as the symbol has them
+    pad_pins: Dict[Tuple[str, str], Tuple[str, str]] = field(default_factory=dict)
     #: Net names in KiCad's order (net code)
     net_names: List[str] = field(default_factory=list)
     #: Sheet paths by name, e.g. "/", "/MCU/"
@@ -163,6 +167,8 @@ def parse_netlist(text: str) -> Netlist:
             "sheetfile": props.get("Sheetfile") or "",
             "fields": fields,
         }
+        source = _child(comp, "libsource")
+        entry["symbol"] = f"{_text(source, 'lib')}:{_text(source, 'part')}" if source else ""
         for flag in _FLAGS:
             entry[flag] = flag in props
         out.components.append(entry)
@@ -171,12 +177,27 @@ def parse_netlist(text: str) -> Netlist:
         name = _text(net, "name")
         out.net_names.append(name)
         for node in _children(net, "node"):
-            out.pad_nets[(_text(node, "ref"), _text(node, "pin"))] = name
+            key = (_text(node, "ref"), _text(node, "pin"))
+            out.pad_nets[key] = name
+            # KiCad 10 writes "VIN_3" for pin 3 named VIN; older versions "VIN".
+            called = _text(node, "pinfunction")
+            if called.endswith("_" + key[1]):
+                called = called[: -len(key[1]) - 1]
+            if called:
+                out.pin_names[key] = called
+            out.pad_pins[key] = (_text(node, "pinfunction"), _text(node, "pintype"))
     return out
 
 
 def export_netlist(kicad_cli: str, schematic_path: str, timeout: int = 60) -> Optional[Netlist]:
     """Run kicad-cli and parse the result. None when kicad-cli fails, with the reason logged."""
+    return export_netlist_with_reason(kicad_cli, schematic_path, timeout)[0]
+
+
+def export_netlist_with_reason(
+    kicad_cli: str, schematic_path: str, timeout: int = 60
+) -> Tuple[Optional[Netlist], str]:
+    """``export_netlist`` for callers that must say why there is no netlist."""
     with tempfile.TemporaryDirectory(prefix="kicad-netlist-") as tmp:
         out_path = Path(tmp) / "netlist.net"
         cmd = [
@@ -200,16 +221,19 @@ def export_netlist(kicad_cli: str, schematic_path: str, timeout: int = 60) -> Op
                 creationflags=windows_no_console_flags(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            logger.warning(f"kicad-cli netlist export could not run: {exc}")
-            return None
+            reason = f"kicad-cli netlist export could not run: {exc}"
+            logger.warning(reason)
+            return None, reason
         if result.returncode != 0 or not out_path.exists():
-            logger.warning(
+            reason = (
                 f"kicad-cli netlist export failed (exit {result.returncode}): "
                 f"{(result.stderr or result.stdout).strip()[-500:]}"
             )
-            return None
+            logger.warning(reason)
+            return None, reason
         try:
-            return parse_netlist(out_path.read_text(encoding="utf-8"))
+            return parse_netlist(out_path.read_text(encoding="utf-8")), ""
         except ValueError as exc:
-            logger.warning(f"kicad-cli netlist did not parse: {exc}")
-            return None
+            reason = f"kicad-cli netlist did not parse: {exc}"
+            logger.warning(reason)
+            return None, reason

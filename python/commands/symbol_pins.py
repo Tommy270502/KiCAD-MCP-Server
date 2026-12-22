@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from commands.dynamic_symbol_loader import DynamicSymbolLoader
+from commands.library_symbol import SymbolLibraryCommands
 
 logger = logging.getLogger("kicad_interface")
 
@@ -108,13 +109,12 @@ class SymbolPinCommands:
         logger.info("Listing symbol pins from library")
         try:
             symbol_spec = params.get("symbol", "")
-            schematic_path = params.get("schematicPath")
 
             if not symbol_spec or ":" not in symbol_spec:
                 return {"success": False, "message": "symbol must be 'Library:SymbolName'"}
 
             library_name, symbol_name = symbol_spec.split(":", 1)
-            project_path = Path(schematic_path).parent if schematic_path else None
+            project_path = SymbolLibraryCommands._derive_project_path(params)
             loader = DynamicSymbolLoader(project_path=project_path)
 
             try:

@@ -272,7 +272,7 @@ class TestAddSheetPin:
         assert result["success"] is True
         content = sch.read_text()
         assert '(pin "SD_CLK" output' in content
-        assert "(at 140 60 0)" in content
+        assert "(at 140 59.69 0)" in content  # on the edge and the grid
 
     def test_pin_in_multi_sheet_parent_targets_correct_sheet(self, iface, tmp_path):
         sch = tmp_path / "parent.kicad_sch"
@@ -355,7 +355,8 @@ class TestAddSheetPin:
 
         assert result["success"] is True
         content = sch.read_text()
-        assert f"(at 100 60 {orientation})" in content
+        at = {0: "140 59.69", 90: "100.33 50", 180: "100 59.69", 270: "100.33 80"}[orientation]
+        assert f"(at {at} {orientation})" in content
         assert f"(justify {justify})" in content
 
     def test_finds_sheet_that_does_not_start_a_line(self, iface, tmp_path):

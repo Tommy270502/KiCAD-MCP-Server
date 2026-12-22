@@ -206,16 +206,17 @@ class TestAddSchematicWireSnapReport:
             }
         )
         assert result["success"] is True
-        assert "warnings" not in result
+        # The wire joins R1's own two pins, and nothing else is wrong with it.
+        assert all("R1 is shorted" in w for w in result.get("warnings", []))
         assert result["endpoints"]["start"]["snapped"] is True
         assert result["endpoints"]["end"]["snapped"] is True
         assert result["endpoints"]["start"]["position"] == [100.0, 96.19]
         assert result["endpoints"]["end"]["position"] == [100.0, 103.81]
-        # Intermediate waypoints are never snapped.
+        # The corners follow their end: pieces that were straight stay straight.
         assert _wires(self.path) == [
-            [[100.0, 96.19], [110.0, 96.0]],
-            [[110.0, 96.0], [110.0, 104.0]],
-            [[110.0, 104.0], [100.0, 103.81]],
+            [[100.0, 96.19], [110.0, 96.19]],
+            [[110.0, 96.19], [110.0, 103.81]],
+            [[110.0, 103.81], [100.0, 103.81]],
         ]
 
     def test_snapping_off_reports_positions_without_a_pin_search(self):

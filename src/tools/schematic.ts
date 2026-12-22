@@ -4,6 +4,26 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { reply } from "./plain-reply.js";
+
+const movePoint = z.union([
+  z.array(z.number()).length(2),
+  z.object({ x: z.number(), y: z.number() }),
+]);
+import { pointSchema } from "./point.js";
+import {
+  at,
+  componentLines,
+  ercLines,
+  netLines,
+  netlistLines,
+  partLines,
+  pinList,
+  textReply,
+  wireLines,
+  wireNetLines,
+} from "./schematic-text.js";
+import { syncReply } from "./board-text.js";
 
 export function registerSchematicTools(server: McpServer, callKicadScript: Function) {
   // Create schematic tool
@@ -55,13 +75,7 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
         .string()
         .optional()
         .describe("KiCAD footprint (e.g. Resistor_SMD:R_0603_1608Metric)"),
-      position: z
-        .object({
-          x: z.number(),
-          y: z.number(),
-        })
-        .optional()
-        .describe("Position on schematic"),
+      position: pointSchema.optional().describe("Position on schematic"),
       unit: z
         .number()
         .int()
@@ -87,11 +101,14 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
       reference?: string;
       value?: string;
       footprint?: string;
-      position?: { x: number; y: number };
+      position?: number[] | { x: number; y: number };
       unit?: number;
       angle?: number;
       mirrorY?: boolean;
     }) => {
+      const placeAt = Array.isArray(args.position)
+        ? { x: args.position[0], y: args.position[1] }
+        : args.position;
       // Transform to what Python backend expects
       const [library, symbolName] = args.symbol.includes(":")
         ? args.symbol.split(":")
@@ -106,8 +123,8 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
           value: args.value,
           footprint: args.footprint ?? "",
           // Python expects flat x, y not nested position
-          x: args.position?.x ?? 0,
-          y: args.position?.y ?? 0,
+          x: placeAt?.x ?? 0,
+          y: placeAt?.y ?? 0,
           unit: args.unit ?? 1,
           angle: args.angle ?? 0,
           mirrorY: args.mirrorY ?? false,
@@ -148,72 +165,26 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
   // Delete component from schematic
   server.tool(
     "delete_schematic_component",
-    `Remove a placed symbol from a KiCAD schematic (.kicad_sch).
-
-This removes the symbol instance (the placed component) from the schematic.
-It does NOT remove the symbol definition from lib_symbols.
-
-With deleteAttachedLabels, net labels sitting exactly on the deleted
-component's pin positions are removed too — unless a label is still attached
-to a wire or another component's pin. Recommended when permanently removing
-a wired part, since orphaned labels otherwise produce label_dangling ERC
-errors. Default false for backward compatibility (delete-then-re-add
-workflows rely on labels surviving).
-
-Note: This tool operates on schematic files (.kicad_sch).
-To remove a footprint from a PCB, use delete_component instead.`,
+    'Delete parts from a schematic sheet, with the no-connect marks at their pins. Several in one call: references: ["R1", "C3"]. The reply names wires, labels and power symbols that now end in nothing; cleanup: true removes those too. All or nothing. For PCB footprints use delete_component.',
     {
-      schematicPath: z.string().describe("Path to the .kicad_sch file"),
-      reference: z
-        .string()
-        .describe("Reference designator of the component to remove (e.g. R1, U3)"),
+      schematicPath: z.string().describe("Absolute path of the .kicad_sch"),
+      reference: z.string().optional().describe("One part, e.g. R1"),
+      references: z.array(z.string()).optional().describe("Several parts"),
+      cleanup: z
+        .boolean()
+        .optional()
+        .describe("Also remove the wires, labels and power symbols that then end in nothing"),
       deleteAttachedLabels: z
         .boolean()
         .optional()
-        .describe(
-          "Also delete net labels sitting on the deleted component's pin positions, " +
-            "unless still attached to a wire or another component's pin (default false)",
-        ),
+        .describe("Only remove labels sitting directly on the deleted pins"),
       unit: z
         .number()
         .int()
         .optional()
-        .describe(
-          "Unit of a multi-unit part (1=A, 2=B, …) to remove. Every unit shares one " +
-            "reference, so without this ALL units of the part are deleted.",
-        ),
+        .describe("Delete only this unit of a multi-unit part (1=A); default: all units"),
     },
-    async (args: {
-      schematicPath: string;
-      reference: string;
-      deleteAttachedLabels?: boolean;
-      unit?: number;
-    }) => {
-      const result = await callKicadScript("delete_schematic_component", args);
-      if (result.success) {
-        const labelNote =
-          Array.isArray(result.deleted_labels) && result.deleted_labels.length > 0
-            ? ` (also removed ${result.deleted_labels.length} attached label(s))`
-            : "";
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Successfully removed ${args.reference} from schematic${labelNote}`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Failed to remove component: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
-    },
+    async (args: any) => reply(await callKicadScript("delete_schematic_component", args)),
   );
 
   // Edit component properties in schematic (footprint, value, reference, custom fields)
@@ -553,93 +524,64 @@ edit_schematic_component and set its value to an empty string.`,
   // Get component properties and field positions from schematic
   server.tool(
     "get_schematic_component",
-    "Get full component info from a schematic: position, every field's value, and each field's " +
-      "label position (at x/y/angle). Returns ALL properties — both built-in fields " +
-      "(Reference, Value, Footprint, Datasheet) and any custom BOM/sourcing properties present " +
-      "on the symbol (MPN, Manufacturer, DigiKey_PN, LCSC, Voltage, Tolerance, Dielectric, etc.) " +
-      "and the part's flags (do not populate, in BOM, on board, in position files, simulation). " +
-      "Use this before edit_schematic_component / set_schematic_component_property to inspect " +
-      "what is currently set, or to plan a label repositioning.",
+    "Position, fields and flags of one or more parts: every field with its value (Value, Footprint, " +
+      "MPN, LCSC, ...), the label position of visible fields, and flags that are not KiCad's default " +
+      '(e.g. dnp=true). Example: references: ["R1", "U2"]. For pins use get_schematic_pin_locations.',
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
-      reference: z.string().describe("Component reference designator (e.g. R1, U1)"),
+      reference: z.string().optional().describe("One part, e.g. R1"),
+      references: z.array(z.string()).optional().describe("Several parts in one call"),
     },
-    async (args: { schematicPath: string; reference: string }) => {
+    async (args: { schematicPath: string; reference?: string; references?: string[] }) => {
       const result = await callKicadScript("get_schematic_component", args);
-      if (result.success) {
-        const pos = result.position
-          ? `(${result.position.x}, ${result.position.y}, angle=${result.position.angle}°)`
-          : "unknown";
-        const fieldLines = Object.entries(result.fields ?? {}).map(
-          ([name, f]: [string, any]) =>
-            `  ${name}: "${f.value}" @ (${f.x}, ${f.y}, angle=${f.angle}°)`,
-        );
-        const flags = Object.entries(result.flags ?? {}).map(([name, on]) => `${name}=${on}`);
-        const flagLine = flags.length > 0 ? `\nFlags: ${flags.join(", ")}` : "";
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Component ${result.reference} at ${pos}\nFields:\n${fieldLines.join("\n")}${flagLine}`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Failed to get component: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
+      if (!result.success)
+        return textReply(`Failed to get component: ${result.message || "Unknown error"}`, true);
+      const lines = (result.components ?? [result]).flatMap(componentLines);
+      if (result.missing) lines.push(`⚠ ${result.missing}`);
+      return textReply(lines.join("\n"));
     },
   );
 
-  // Draw wire between coordinate waypoints with optional pin snapping
+  // Draw one wire through coordinate waypoints
   server.tool(
     "add_schematic_wire",
-    "Draws a wire on the schematic between two or more coordinate points. Always call get_schematic_pin_locations first to get the approximate pin coordinates, then pass them as the first and last waypoints. snapToPins (on by default) will correct any float imprecision by snapping endpoints to the exact nearest pin coordinate. To route around components, add intermediate waypoints between the start and end: e.g. [[x1,y1], [xMid,y1], [xMid,y2], [x2,y2]] routes horizontally then vertically. Intermediate waypoints are never snapped. A pin on the way is connected only when its exact position is one of the waypoints (e.g. a supply line through several pins: [[x1,y], [xPin,y], [x2,y]]); a wire drawn straight over a pin leaves it open, and the response names such pins. The response also says, for the start and end points, whether they snapped to a pin or join another wire, and warns when an endpoint does neither: such a wire is floating.",
+    "Draw one wire through two or more points, e.g. waypoints: [[50.8,50.8],[63.5,50.8],[63.5,60.96]]. " +
+      "Its two ends snap to the pin, label or sheet pin within snapTolerance. A pin on the way is " +
+      "connected only if it is one of the points. The reply names what each end stands on and the nets " +
+      "it is on now, and warns about a floating end, a pin passed over, a shorted part and joined nets. " +
+      "For several wires use batch_add_wires.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
-      waypoints: z
-        .array(z.array(z.number()).length(2))
-        .min(2)
-        .describe("Ordered list of [x, y] coordinates. Minimum 2 points."),
-      snapToPins: z
-        .boolean()
-        .optional()
-        .describe("Snap the first and last waypoints to the nearest pin (default: true)"),
-      snapTolerance: z.number().optional().describe("Maximum snap distance in mm (default: 1.0)"),
+      waypoints: z.array(pointSchema).min(2).describe("The wire's points in order, at least 2"),
+      snapToPins: z.boolean().optional().describe("Snap the two ends (default true)"),
+      snapTolerance: z.number().optional().describe("Largest snap distance in mm (default 1.0)"),
     },
-    async (args: {
-      schematicPath: string;
-      waypoints: number[][];
-      snapToPins?: boolean;
-      snapTolerance?: number;
-    }) => {
+    async (args: any) => {
       const result = await callKicadScript("add_schematic_wire", args);
-      if (result.success) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: result.message || "Wire added successfully",
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Failed to add wire: ${result.message || "Unknown error"}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      if (!result.success)
+        return textReply(`Failed to add wire: ${result.message || "Unknown error"}`, true);
+      return textReply(wireLines(result).join("\n"));
+    },
+  );
+
+  // Draw many wires in one write
+  server.tool(
+    "batch_add_wires",
+    "Draw many wires in one call, all or none, e.g. wires: [[[50.8,50.8],[63.5,50.8]], [[63.5,50.8],[63.5,60.96]]]. " +
+      "Each wire is a list of points and works like add_schematic_wire: ends snap, wires may end on each " +
+      "other, and the reply has one line per wire with what its ends stand on, the resulting nets, and the " +
+      "same warnings.",
+    {
+      schematicPath: z.string().describe("Path to the .kicad_sch file"),
+      wires: z.array(z.array(pointSchema).min(2)).min(1).describe("One list of points per wire"),
+      snapToPins: z.boolean().optional().describe("Snap the ends (default true)"),
+      snapTolerance: z.number().optional().describe("Largest snap distance in mm (default 1.0)"),
+    },
+    async (args: any) => {
+      const result = await callKicadScript("batch_add_wires", args);
+      if (!result.success)
+        return textReply(`Failed to add wires: ${result.message || "Unknown error"}`, true);
+      return textReply(wireLines(result).join("\n"));
     },
   );
 
@@ -656,8 +598,7 @@ edit_schematic_component and set its value to an empty string.`,
     {
       schematicPath: z.string().describe("Path to the schematic file"),
       netName: z.string().describe("Name of the net (e.g., VCC, GND, SIGNAL_1)"),
-      position: z
-        .union([z.array(z.number()).length(2), z.object({ x: z.number(), y: z.number() })])
+      position: pointSchema
         .optional()
         .describe(
           "Position for the label in mm, as [x, y] or {x, y}. Required when componentRef/pinNumber are not given.",
@@ -727,9 +668,7 @@ edit_schematic_component and set its value to an empty string.`,
       "Alternatively supply position [x, y] in mm matching the pin endpoint exactly.",
     {
       schematicPath: z.string().describe("Path to the schematic file"),
-      position: z
-        .array(z.number())
-        .length(2)
+      position: pointSchema
         .optional()
         .describe("Position [x, y] in mm. Required when componentRef/pinNumber are not given."),
       componentRef: z
@@ -743,7 +682,7 @@ edit_schematic_component and set its value to an empty string.`,
     },
     async (args: {
       schematicPath: string;
-      position?: number[];
+      position?: number[] | { x: number; y: number };
       componentRef?: string;
       pinNumber?: string | number;
     }) => {
@@ -813,36 +752,20 @@ edit_schematic_component and set its value to an empty string.`,
   // Get net connections
   server.tool(
     "get_net_connections",
-    "All pins on a net, by its label or supply name (VOUT, GND) or by the name KiCad gives it on the board (/VOUT, /Sheet/EN, Net-(D1-A)). An error when no pin is on a net of that name.",
+    "All pins on a net, by its label or supply name (VOUT, GND) or by the name KiCad gives it on the board " +
+      "(/VOUT, /Sheet/EN, Net-(D1-A)). An error when no pin is on a net of that name.",
     {
       schematicPath: z.string().describe("Path to the schematic file"),
       netName: z.string().describe("Name of the net to query"),
     },
     async (args: { schematicPath: string; netName: string }) => {
       const result = await callKicadScript("get_net_connections", args);
-      if (result.success && result.connections) {
-        const connectionList = result.connections
-          .map((conn: any) => `  - ${conn.component}/${conn.pin}`)
-          .join("\n");
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Net '${args.netName}' connections:\n${connectionList}`,
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Failed to get net connections: ${result.message || "Unknown error"}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      if (!result.success || !result.connections)
+        return textReply(
+          `Failed to get net connections: ${result.message || "Unknown error"}`,
+          true,
+        );
+      return textReply(`${args.netName}: ${pinList(result.connections)}`);
     },
   );
 
@@ -852,7 +775,7 @@ edit_schematic_component and set its value to an empty string.`,
     "Returns the net name and all wires and component pins connected at a given point. " +
       "Accepts either a component reference + pin number (e.g. reference='U1', pin='3') " +
       "or a schematic coordinate (x, y in mm). " +
-      "Returns net=null for unnamed (unlabelled) nets. " +
+      "A net without a label or power symbol gets KiCad's own name, marked as unnamed. " +
       "The query point must be at a wire endpoint or junction — midpoints are not matched. " +
       "Use get_schematic_pin_locations or list_schematic_wires to obtain exact endpoint coordinates.",
     {
@@ -868,82 +791,36 @@ edit_schematic_component and set its value to an empty string.`,
       x: z.number().optional().describe("X coordinate of a wire endpoint in mm. Pair with y."),
       y: z.number().optional().describe("Y coordinate of a wire endpoint in mm. Pair with x."),
     },
-    async (args: {
-      schematicPath: string;
-      reference?: string;
-      pin?: string;
-      x?: number;
-      y?: number;
-    }) => {
+    async (args: any) => {
       const result = await callKicadScript("get_wire_connections", args);
-      if (result.success) {
-        const netLabel = result.net ?? "(unnamed)";
-        const pinList = (result.pins ?? [])
-          .map((p: any) => `  - ${p.component}/${p.pin}`)
-          .join("\n");
-        const wireList = (result.wires ?? [])
-          .map((w: any) => `  - (${w.start.x},${w.start.y}) → (${w.end.x},${w.end.y})`)
-          .join("\n");
-        const qp = result.query_point;
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `Net: ${netLabel}\n` +
-                `Query point: (${qp?.x ?? args.x}, ${qp?.y ?? args.y})\n` +
-                `Connected pins:\n${pinList || "  (none found)"}\n\nWire segments:\n${wireList || "  (none)"}`,
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Failed to get wire connections: ${result.message || "Unknown error"}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      if (!result.success)
+        return textReply(
+          `Failed to get wire connections: ${result.message || "Unknown error"}`,
+          true,
+        );
+      return textReply(wireNetLines(result).join("\n"));
     },
   );
 
   // Get pin locations for a schematic component
   server.tool(
     "get_schematic_pin_locations",
-    "Returns the exact x/y coordinates of every pin on a schematic component. Use this before add_schematic_net_label to place labels correctly on pin endpoints.",
+    "Every pin of one or more parts: number, name, exact position, the side of the body it leaves, and the net " +
+      'it is on ("= NET"), "open", or "nc" (no-connect mark). Example: references: ["U1", "R1"]. ' +
+      "Not needed right after batch_add_components, whose reply has the same list.",
     {
       schematicPath: z.string().describe("Path to the schematic file"),
-      reference: z.string().describe("Component reference designator (e.g. U1, R1, J2)"),
+      reference: z.string().optional().describe("One part, e.g. U1"),
+      references: z.array(z.string()).optional().describe("Several parts in one call"),
     },
-    async (args: { schematicPath: string; reference: string }) => {
+    async (args: { schematicPath: string; reference?: string; references?: string[] }) => {
       const result = await callKicadScript("get_schematic_pin_locations", args);
-      if (result.success && result.pins) {
-        const lines = Object.entries(result.pins as Record<string, any>).map(
-          ([pinNum, data]: [string, any]) =>
-            `  Pin ${pinNum} (${data.name || pinNum}): x=${data.x}, y=${data.y}, angle=${data.angle ?? 0}°`,
-        );
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Pin locations for ${args.reference}:\n${lines.join("\n")}`,
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Failed to get pin locations: ${result.message || "Unknown error"}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      if (!result.success)
+        return textReply(`Failed to get pin locations: ${result.message || "Unknown error"}`, true);
+      const lines = (result.parts ?? []).flatMap(partLines);
+      if (result.missing) lines.push(`⚠ ${result.missing}`);
+      if (result.netsMissing) lines.push(`Nets not shown: ${result.netsMissing}`);
+      return textReply(lines.join("\n"));
     },
   );
 
@@ -1053,40 +930,17 @@ edit_schematic_component and set its value to an empty string.`,
   // List all nets in schematic
   server.tool(
     "list_schematic_nets",
-    "List all nets in the schematic with their connections.",
+    "Every net of the project with its pins, from KiCad's own netlist: one line per net, e.g. '+3V3: C1.1, U1.2'. " +
+      "Unnamed nets and nets that cross sheets are included. Open pins and nets with one pin are at the " +
+      "end. For a sub-sheet: the nets with a pin on it.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
     },
     async (args: { schematicPath: string }) => {
       const result = await callKicadScript("list_schematic_nets", args);
-      if (result.success) {
-        const nets = result.nets || [];
-        if (nets.length === 0) {
-          return {
-            content: [{ type: "text", text: "No nets found in schematic." }],
-          };
-        }
-        const lines = nets.map((n: any) => {
-          const conns = (n.connections || []).map((c: any) => `${c.component}/${c.pin}`).join(", ");
-          const pinCount =
-            n.connected_pin_count !== undefined ? ` [${n.connected_pin_count} pin(s)]` : "";
-          return `  ${n.name}${pinCount}: ${conns || "(no connections)"}`;
-        });
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Nets (${nets.length}):\n${lines.join("\n")}`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          { type: "text", text: `Failed to list nets: ${result.message || "Unknown error"}` },
-        ],
-        isError: true,
-      };
+      if (!result.success)
+        return textReply(`Failed to list nets: ${result.message || "Unknown error"}`, true);
+      return textReply(netLines(result, args.schematicPath).join("\n"));
     },
   );
 
@@ -1180,83 +1034,34 @@ edit_schematic_component and set its value to an empty string.`,
   // Move a placed symbol, dragging connected wires
   server.tool(
     "move_schematic_component",
-    "Move a placed symbol to a new position in the schematic. By default (preserveWires=true) wire endpoints touching the component's pins are stretched to follow the new position, no-connect flags and net labels on those pins come along, and bends left diagonal by the stretch are squared up again. For a multi-unit part pass unit to say which placement to move.",
+    'Move parts on a schematic sheet and keep every connection: wires follow at right angles and never touch a foreign pin or wire. One part (reference + position), or several in one call: moves: [{"reference": "C1", "position": [101.6, 50.8]}, {"reference": "R2", "by": [0, 10.16]}]; wires between parts moved by the same amount stay as drawn. The netlist is checked; if a wire cannot follow, nothing changes and the reply says what is in the way.',
     {
-      schematicPath: z.string().describe("Path to the .kicad_sch file"),
-      reference: z.string().describe("Reference designator (e.g., R1, U1)"),
-      position: z
-        .object({ x: z.number(), y: z.number() })
-        .describe("New position in schematic mm coordinates"),
-      preserveWires: z
-        .boolean()
-        .optional()
-        .describe(
-          "Stretch connected wire endpoints to follow the move, carrying the " +
-            "attached net labels, no-connect flags and wire bends along so the " +
-            "routing stays orthogonal (default true)",
-        ),
-      straightenWires: z
-        .boolean()
-        .optional()
-        .describe(
-          "Square up wire bends that the stretch turned diagonal, by carrying " +
-            "the neighbouring corner along with the pin (default true). Set false " +
-            "to leave stretched segments exactly as the drag left them.",
-        ),
+      schematicPath: z.string().describe("Absolute path of the .kicad_sch"),
+      reference: z.string().optional().describe("One part, e.g. R1"),
+      position: movePoint.optional().describe("Its new position in mm, [x, y] or {x, y}"),
       unit: z
         .number()
         .int()
         .optional()
-        .describe(
-          "Unit of a multi-unit part (1=A, 2=B, …). Every unit of a part shares one reference, so without this the tool acts on whichever placement comes first in the file. Omit for single-unit parts.",
-        ),
+        .describe("Unit of a multi-unit part (1=A); default: the first one placed"),
+      moves: z
+        .array(
+          z.object({
+            reference: z.string(),
+            position: movePoint.optional(),
+            by: movePoint.optional(),
+            unit: z.number().int().optional(),
+          }),
+        )
+        .optional()
+        .describe("Several parts, each with position or by [dx, dy]; by moves all units"),
+      preserveWires: z
+        .boolean()
+        .optional()
+        .describe("Default true; false moves only the symbols and leaves the wires"),
+      dryRun: z.boolean().optional().describe("Only report"),
     },
-    async (args: {
-      schematicPath: string;
-      reference: string;
-      position: { x: number; y: number };
-      preserveWires?: boolean;
-      straightenWires?: boolean;
-      unit?: number;
-    }) => {
-      const result = await callKicadScript("move_schematic_component", args);
-      if (result.success) {
-        const moved = result.wiresMoved ?? 0;
-        const removed = result.wiresRemoved ?? 0;
-        const labels = result.labelsMoved ?? 0;
-        const noConnects = result.noConnectsMoved ?? 0;
-        const straightened = result.wiresStraightened ?? 0;
-        const diagonal = result.wiresLeftDiagonal ?? 0;
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `Moved ${args.reference}${args.unit ? ` unit ${args.unit}` : ""} ` +
-                `from (${result.oldPosition.x}, ${result.oldPosition.y}) ` +
-                `to (${result.newPosition.x}, ${result.newPosition.y})` +
-                (moved > 0 ? `, ${moved} wire endpoint(s) updated` : "") +
-                (removed > 0 ? `, ${removed} zero-length wire(s) removed` : "") +
-                (labels > 0 ? `, ${labels} net label(s) moved to stay attached` : "") +
-                (noConnects > 0 ? `, ${noConnects} no-connect flag(s) moved` : "") +
-                (straightened > 0 ? `, ${straightened} wire bend(s) squared up` : "") +
-                (diagonal > 0
-                  ? `, ${diagonal} segment(s) left diagonal (their far end is held by a junction, a fork, or another component's pin)`
-                  : ""),
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Failed to move component: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
-    },
+    async (args: any) => reply(await callKicadScript("move_schematic_component", args)),
   );
 
   // Rotate schematic component
@@ -1374,39 +1179,30 @@ edit_schematic_component and set its value to an empty string.`,
   // Delete wire from schematic
   server.tool(
     "delete_schematic_wire",
-    "Remove one wire segment from the schematic by its start and end coordinates. Both stored end points must lie within 0.5 mm of start and end (in either order). " +
-      "A run that KiCad split into several segments at a junction or a T is deleted one segment at a time. " +
-      "On a miss, the reply lists the wire segments at each point with their stored coordinates.",
+    "Delete one or more straight wires by their ends, all or none, e.g. wires: [[[50.8,50.8],[63.5,50.8]]]. " +
+      "A wire with corners is given with all its points. A line that junctions split into pieces goes as a " +
+      "whole. Ends must be within 0.5 mm; on a miss the reply lists the wires that are there.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
-      start: z.object({ x: z.number(), y: z.number() }).describe("Wire start position"),
-      end: z.object({ x: z.number(), y: z.number() }).describe("Wire end position"),
+      wires: z
+        .array(z.array(pointSchema).min(2))
+        .optional()
+        .describe("The wires to delete, each a list of points"),
+      start: pointSchema.optional().describe("One wire: its start"),
+      end: pointSchema.optional().describe("One wire: its end"),
     },
-    async (args: {
-      schematicPath: string;
-      start: { x: number; y: number };
-      end: { x: number; y: number };
-    }) => {
+    async (args: any) => {
       const result = await callKicadScript("delete_schematic_wire", args);
-      if (result.success) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Deleted wire from (${args.start.x}, ${args.start.y}) to (${args.end.x}, ${args.end.y})`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Failed to delete wire: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
+      if (!result.success)
+        return textReply(`Failed to delete wire: ${result.message || "Unknown error"}`, true);
+      const pieces: number[] = result.deleted ?? [1];
+      const segments = pieces.reduce((sum, n) => sum + n, 0);
+      const more = segments > pieces.length ? ` (${segments} segments)` : "";
+      const what =
+        pieces.length === 1 && args.start && args.end
+          ? `wire from ${at(args.start)} to ${at(args.end)}`
+          : `${pieces.length} wire(s)`;
+      return textReply(`Deleted ${what}${more}`);
     },
   );
 
@@ -1417,8 +1213,7 @@ edit_schematic_component and set its value to an empty string.`,
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       netName: z.string().describe("Name of the net label to remove"),
-      position: z
-        .union([z.array(z.number()).length(2), z.object({ x: z.number(), y: z.number() })])
+      position: pointSchema
         .optional()
         .describe(
           "Position in mm, as [x, y] or {x, y}, to disambiguate if multiple labels share the name",
@@ -1459,9 +1254,8 @@ edit_schematic_component and set its value to an empty string.`,
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       netName: z.string().describe("Name of the net label to move"),
-      newPosition: z.object({ x: z.number(), y: z.number() }).describe("Target position in mm"),
-      currentPosition: z
-        .object({ x: z.number(), y: z.number() })
+      newPosition: pointSchema.describe("Target position in mm"),
+      currentPosition: pointSchema
         .optional()
         .describe("Current position to disambiguate when multiple labels share the same name"),
       labelType: z
@@ -1472,8 +1266,8 @@ edit_schematic_component and set its value to an empty string.`,
     async (args: {
       schematicPath: string;
       netName: string;
-      newPosition: { x: number; y: number };
-      currentPosition?: { x: number; y: number };
+      newPosition: number[] | { x: number; y: number };
+      currentPosition?: number[] | { x: number; y: number };
       labelType?: "label" | "global_label" | "hierarchical_label";
     }) => {
       const result = await callKicadScript("move_schematic_net_label", args);
@@ -1568,7 +1362,9 @@ edit_schematic_component and set its value to an empty string.`,
   // Get schematic view (rasterized image)
   server.tool(
     "get_schematic_view",
-    "Return a rasterized image of the schematic (PNG by default, or SVG). Uses kicad-cli to export SVG, then converts to PNG via cairosvg. Use this for visual feedback after placing or wiring components.",
+    "A picture of the whole sheet (PNG, or SVG). Use it to judge the layout: overlaps, spacing, text. " +
+      "To check connections use run_erc, list_schematic_nets or get_schematic_pin_locations instead: a " +
+      "picture does not show whether a wire really joins a pin.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       format: z.enum(["png", "svg"]).optional().describe("Output format (default: png)"),
@@ -1602,6 +1398,12 @@ edit_schematic_component and set its value to an empty string.`,
               data: result.imageData,
               mimeType: "image/png",
             },
+            {
+              type: "text" as const,
+              text:
+                `Whole sheet ${args.schematicPath.split(/[\\/]/).pop()}, ` +
+                `${result.width ?? args.width ?? 1200} x ${result.height ?? args.height ?? 900} pixels`,
+            },
           ],
         };
       }
@@ -1620,101 +1422,47 @@ edit_schematic_component and set its value to an empty string.`,
   // Run Electrical Rules Check (ERC)
   server.tool(
     "run_erc",
-    "Runs the KiCAD Electrical Rules Check (ERC) on a schematic and returns all violations. Use after wiring to verify the schematic before generating a netlist.",
+    "KiCad's Electrical Rules Check of the whole project. The reply counts errors and warnings, then lists every one, " +
+      "grouped by type and sheet with parts and pins named (U1.4 IO4). A sub-sheet is checked from its project's " +
+      "root, because alone it gives wrong results.",
     {
-      schematicPath: z.string().describe("Path to the .kicad_sch schematic file"),
+      schematicPath: z.string().describe("Path to the .kicad_sch file, root or sub-sheet"),
+      sheetOnly: z
+        .boolean()
+        .optional()
+        .describe("Check only the given file, without the rest of the project (default false)"),
     },
-    async (args: { schematicPath: string }) => {
+    async (args: { schematicPath: string; sheetOnly?: boolean }) => {
       const result = await callKicadScript("run_erc", args);
-      if (result.success) {
-        const violations: any[] = result.violations || [];
-        const lines: string[] = [`ERC result: ${violations.length} violation(s)`];
-        if (result.summary?.by_severity) {
-          const s = result.summary.by_severity;
-          lines.push(
-            `  Errors: ${s.error ?? 0}  Warnings: ${s.warning ?? 0}  Info: ${s.info ?? 0}`,
-          );
-        }
-        if (violations.length > 0) {
-          lines.push("");
-          violations.slice(0, 30).forEach((v: any, i: number) => {
-            const loc =
-              v.location && v.location.x !== undefined
-                ? ` @ (${v.location.x}, ${v.location.y})`
-                : "";
-            lines.push(`${i + 1}. [${v.severity}] ${v.message}${loc}`);
-          });
-          if (violations.length > 30) {
-            lines.push(`... and ${violations.length - 30} more`);
-          }
-        }
-        return { content: [{ type: "text", text: lines.join("\n") }] };
-      } else {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `ERC failed: ${result.message || "Unknown error"}${result.errorDetails ? "\n" + result.errorDetails : ""}`,
-            },
-          ],
-        };
+      if (!result.success) {
+        const details = result.errorDetails ? "\n" + result.errorDetails : "";
+        return textReply(`ERC failed: ${result.message || "Unknown error"}${details}`, true);
       }
+      return textReply(ercLines(result, args.schematicPath).join("\n"));
     },
   );
 
   // Generate netlist
   server.tool(
     "generate_netlist",
-    "Return a structured JSON netlist from the schematic — component list (reference, value, footprint) and net list (net name with all connected component/pin pairs). Use this to inspect or verify connectivity within the conversation. Does not write any file. To export a netlist file in Spice, KiCad XML, Cadstar, or OrcadPCB2 format, use export_netlist instead.",
+    "The parts of the project (value, footprint) and its nets with all their pins, as text. Writes no file; " +
+      "for a Spice, KiCad XML, Cadstar or OrcadPCB2 file use export_netlist. For the nets alone " +
+      "list_schematic_nets is shorter.",
     {
       schematicPath: z.string().describe("Absolute path to the .kicad_sch schematic file"),
     },
     async (args: { schematicPath: string }) => {
       const result = await callKicadScript("generate_netlist", args);
-      if (result.success && result.netlist) {
-        const netlist = result.netlist;
-        const output = [
-          `=== Netlist for ${args.schematicPath} ===`,
-          `\nComponents (${netlist.components.length}):`,
-          ...netlist.components.map(
-            (comp: any) =>
-              `  ${comp.reference}: ${comp.value} (${comp.footprint || "No footprint"})`,
-          ),
-          `\nNets (${netlist.nets.length}):`,
-          ...netlist.nets.map((net: any) => {
-            const connections = net.connections
-              .map((conn: any) => `${conn.component}/${conn.pin}`)
-              .join(", ");
-            return `  ${net.name}: ${connections}`;
-          }),
-        ].join("\n");
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: output,
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Failed to generate netlist: ${result.message || "Unknown error"}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      if (!result.success || !result.netlist)
+        return textReply(`Failed to generate netlist: ${result.message || "Unknown error"}`, true);
+      return textReply(netlistLines(result, args.schematicPath).join("\n"));
     },
   );
 
   // Sync schematic to PCB board (equivalent to KiCAD F8 / "Update PCB from Schematic")
   server.tool(
     "sync_schematic_to_board",
-    "Import the schematic netlist into the PCB board — equivalent to pressing F8 in KiCAD (Tools → Update PCB from Schematic). MUST be called after the schematic is complete and before placing or routing components on the PCB. Without this step, the board has no footprints and no net assignments — place_component and route_pad_to_pad will produce an empty, unroutable board.",
+    "Update the board from the schematic (KiCad's F8): adds missing parts, sets pad nets, values and fields, saves. Run it after the schematic is done and after every change to it. New parts are laid out in rows beside the outline, one block per sheet, never on top of others; then place them with suggest_placement or place_parts. Reply: counts, new parts per sheet, one line per change to a part already on the board, pads without a net only counted.",
     {
       schematicPath: z.string().describe("Absolute path to the .kicad_sch schematic file"),
       boardPath: z.string().describe("Absolute path to the .kicad_pcb board file"),
@@ -1751,9 +1499,7 @@ edit_schematic_component and set its value to an empty string.`,
       deleteUnusedFootprints?: boolean;
     }) => {
       const result = await callKicadScript("sync_schematic_to_board", args);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
+      return syncReply(result);
     },
   );
 
@@ -1829,7 +1575,9 @@ edit_schematic_component and set its value to an empty string.`,
   // Get a zoomed view of a schematic region
   server.tool(
     "get_schematic_view_region",
-    "Export a cropped region of the schematic as an image (PNG or SVG). Specify bounding box coordinates in schematic mm. Useful for zooming into a specific area to inspect wiring or layout.",
+    "A picture of one part of the sheet, given by two corners in mm; raise width and height for more detail " +
+      "(e.g. 1600 x 1200). For the layout only: to check connections use run_erc, list_schematic_nets or " +
+      "get_schematic_pin_locations instead.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch schematic file"),
       x1: z.number().describe("Left X coordinate of the region in mm"),
@@ -1858,16 +1606,20 @@ edit_schematic_component and set its value to an empty string.`,
         return {
           content: [
             {
-              type: "image",
+              type: "image" as const,
               data: result.imageData,
               mimeType: "image/png",
+            },
+            {
+              type: "text" as const,
+              text:
+                `${args.schematicPath.split(/[\\/]/).pop()}, region ${at([args.x1, args.y1])} to ` +
+                `${at([args.x2, args.y2])} mm, ${args.width ?? 800} x ${args.height ?? 600} pixels`,
             },
           ],
         };
       }
-      return {
-        content: [{ type: "text", text: `Failed: ${result.message || "Unknown error"}` }],
-      };
+      return textReply(`Failed: ${result.message || "Unknown error"}`, true);
     },
   );
 
@@ -2249,9 +2001,7 @@ edit_schematic_component and set its value to an empty string.`,
     {
       schematicPath: z.string().describe("Path to the sub-sheet .kicad_sch file"),
       text: z.string().describe("Label text (e.g. 'SD_CLK') — must match the sheet pin name"),
-      position: z
-        .union([z.array(z.number()).length(2), z.object({ x: z.number(), y: z.number() })])
-        .describe("Position in mm, as [x, y] or {x, y}"),
+      position: pointSchema.describe("Position in mm, as [x, y] or {x, y}"),
       shape: z
         .enum(["input", "output", "bidirectional"])
         .describe("Signal direction from the sub-sheet's perspective"),
@@ -2384,9 +2134,7 @@ edit_schematic_component and set its value to an empty string.`,
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       text: z.string().describe("Text content to display"),
-      position: z
-        .union([z.array(z.number()).length(2), z.object({ x: z.number(), y: z.number() })])
-        .describe("Position in schematic mm coordinates, as [x, y] or {x, y}"),
+      position: pointSchema.describe("Position in schematic mm coordinates, as [x, y] or {x, y}"),
       angle: z.number().optional().describe("Rotation angle in degrees (default: 0)"),
       fontSize: z.number().optional().describe("Font size in mm (default: 1.27)"),
       bold: z.boolean().optional().describe("Bold text (default: false)"),
@@ -2431,10 +2179,7 @@ edit_schematic_component and set its value to an empty string.`,
   );
 
   // Schematic rectangles (graphic boxes drawn on the sheet, #525)
-  const point = z.union([
-    z.array(z.number()).length(2),
-    z.object({ x: z.number(), y: z.number() }),
-  ]);
+  const point = pointSchema;
   const rgba = z
     .array(z.number())
     .length(4)
@@ -2584,41 +2329,17 @@ edit_schematic_component and set its value to an empty string.`,
         .describe("Signal direction (should match the sub-sheet hierarchical label shape)"),
       position: z
         .union([z.array(z.number()).length(2), z.object({ x: z.number(), y: z.number() })])
-        .describe("Pin position in mm, as [x, y] or {x, y} — must be on the sheet block boundary"),
+        .optional()
+        .describe(
+          "Position in mm, [x, y] or {x, y}; snapped to the block's edge and the grid. Default: next free place",
+        ),
       orientation: z
         .number()
         .optional()
-        .describe("Pin orientation: 0=right edge of sheet box, 180=left edge (default: 0)"),
+        .describe(
+          "Edge: 0=right, 90=top, 180=left, 270=bottom. Default: the edge nearest to position",
+        ),
     },
-    async (args: {
-      schematicPath: string;
-      sheetName: string;
-      pinName: string;
-      pinType: "input" | "output" | "bidirectional";
-      position: number[] | { x: number; y: number };
-      orientation?: number;
-    }) => {
-      const result = await callKicadScript("add_sheet_pin", args);
-      if (result.success) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text:
-                result.message || `Added sheet pin '${args.pinName}' to sheet '${args.sheetName}'`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Failed to add sheet pin: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
-    },
+    async (args: any) => reply(await callKicadScript("add_sheet_pin", args)),
   );
 }

@@ -4,6 +4,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { boardReply } from "./board-text.js";
 
 export function registerRoutingTools(server: McpServer, callKicadScript: Function) {
   // Add net tool
@@ -599,18 +600,16 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Refill zones tool
   server.tool(
     "refill_zones",
-    "Refill all copper zones on the board. WARNING: SWIG path has known segfault risk (see KNOWN_ISSUES.md). Prefer using IPC backend (KiCAD open) or triggering zone fill via KiCAD UI instead.",
-    {},
+    "Fill all copper zones of the board and save. Call it after routing.",
+    {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
+    },
     async (args: any) => {
       const result = await callKicadScript("refill_zones", args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-      };
+      return boardReply(result);
     },
   );
 
@@ -619,6 +618,10 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
     "route_pad_to_pad",
     "PREFERRED tool for pad-to-pad routing. Looks up pad positions automatically, detects the net from the pad, and — critically — if the two pads are on different copper layers (e.g. J1 on F.Cu and J2 on B.Cu) automatically inserts a via at the midpoint so the connection is complete. Always use this instead of route_trace when routing between named component pads.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       fromRef: z.string().describe("Reference of the source component (e.g. 'U2')"),
       fromPad: z
         .union([z.string(), z.number()])
@@ -636,9 +639,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
     },
     async (args: any) => {
       const result = await callKicadScript("route_pad_to_pad", args);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
+      return boardReply(result);
     },
   );
 

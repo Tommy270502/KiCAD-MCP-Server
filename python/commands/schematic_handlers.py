@@ -23,15 +23,32 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import pcbnew
 import sexpdata
 from commands.library_schematic import LibraryManager as SchematicLibraryManager
+from commands.placed_parts import (
+    add_nets,
+    missing_reference_message,
+    read_parts,
+    wanted_references,
+)
 from commands.schematic import SchematicLoadError, SchematicManager
+from commands.schematic_legibility import hidden
 from commands.schematic_paper import normalize_paper, set_paper
 from commands.schematic_part_flags import read_flags, requested_flags, set_flags
+from commands.schematic_wires import add_wires, delete_wires
 from commands.wire_manager import WireManager
 from utils.board_items import clone_footprint
+from utils.erc_groups import describe_item, group_violations
 from utils.erc_report import read_erc_report
 from utils.interactive_schematic import reload_kicad_schematic
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
+from utils.points import POSITION_SHAPES as _POSITION_SHAPES
+from utils.points import xy as _xy
 from utils.power_reference import resolve_placement_reference
+from utils.project_netlist import (
+    ProjectNets,
+    project_nets,
+    project_root,
+    sheet_references,
+)
 from utils.project_settings_guard import preserve_project_settings
 from utils.sexpr_format import QUOTED_VALUE
 from utils.sexpr_format import dumps as kicad_dumps
@@ -41,31 +58,6 @@ from utils.subprocess_flags import windows_no_console_flags
 from utils.symbol_instances import annotate_sheet, instance_report
 
 logger = logging.getLogger("kicad_interface")
-
-
-def _xy(value: Any) -> Optional[List[float]]:
-    """A point given as [x, y] or {"x": .., "y": ..}, as [x, y]; None if neither.
-
-    Tools disagreed on the shape: add_schematic_text took a list and
-    delete_schematic_net_label a dict, and the other shape failed late with a
-    message that did not say why. Every handler that takes a position accepts both.
-    """
-    # Values are passed through as given: the writers format 100 as "100", so
-    # converting to float would change every coordinate in the file to "100.0".
-    if isinstance(value, dict):
-        x, y = value.get("x"), value.get("y")
-    elif isinstance(value, (list, tuple)) and len(value) == 2:
-        x, y = value
-    else:
-        return None
-    if isinstance(x, bool) or isinstance(y, bool):
-        return None
-    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-        return [x, y]
-    return None
-
-
-_POSITION_SHAPES = '[x, y] or {"x": .., "y": ..}'
 
 
 def _find_placed_symbol_position(content: str, reference: str) -> Optional[Tuple[float, float]]:
@@ -394,309 +386,15 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_delete_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Remove a placed symbol from a schematic using text-based manipulation (no skip writes)"""
+        """Remove placed symbols and the no-connect marks at their pins."""
         logger.info("Deleting schematic component")
+        from commands.schematic_cleanup import delete_symbols
+
         try:
-            import re
-            from pathlib import Path
-
-            schematic_path = params.get("schematicPath")
-            reference = params.get("reference")
-            delete_attached_labels = bool(params.get("deleteAttachedLabels", False))
-            unit = params.get("unit")
-
-            if not schematic_path:
-                return {"success": False, "message": "schematicPath is required"}
-            if not reference:
-                return {"success": False, "message": "reference is required"}
-
-            sch_file = Path(schematic_path)
-            if not sch_file.exists():
-                return {
-                    "success": False,
-                    "message": f"Schematic not found: {schematic_path}",
-                }
-
-            with open(sch_file, "r", encoding="utf-8") as f:
-                content = f.read()
-
-            # String-aware paren matcher (see _find_matching_paren): a naive
-            # counter over-runs on unescaped parens inside quoted strings (e.g.
-            # MCU pin names like "PA13(JTMS"), which would extend lib_symbols to
-            # EOF and make every placed-symbol lookup fail.
-            find_matching_paren = self._find_matching_paren
-
-            # Skip lib_symbols section
-            lib_sym_pos = content.find("(lib_symbols")
-            lib_sym_end = find_matching_paren(content, lib_sym_pos) if lib_sym_pos >= 0 else -1
-
-            # Find ALL placed symbol blocks matching the reference (handles duplicates).
-            # Use content-string search so multi-line KiCAD format is handled correctly:
-            # KiCAD writes (symbol\n\t\t(lib_id "...") across two lines, which a
-            # line-by-line regex would never match.
-            blocks_to_delete = []  # list of (char_start, char_end) into content
-            search_start = 0
-            # Match the opening of any placed-symbol block. KiCAD may emit the
-            # children of (symbol ...) in any order — most commonly
-            # `(symbol (lib_id "..."))`, but symbols whose library entry has been
-            # rescued / customised carry an additional `(lib_name "...")` first:
-            # `(symbol (lib_name "...") (lib_id "...") ...)`. Matching just
-            # `(symbol\s+(` covers both, and the lib_symbols range check below
-            # still excludes library-definition symbols (which use the
-            # `(symbol "name" ...)` form with a quoted string, not a paren).
-            pattern = re.compile(r"\(symbol\s+\(")
-            while True:
-                m = pattern.search(content, search_start)
-                if not m:
-                    break
-                pos = m.start()
-                # Skip blocks inside lib_symbols
-                if lib_sym_pos >= 0 and lib_sym_pos <= pos <= lib_sym_end:
-                    search_start = lib_sym_end + 1
-                    continue
-                end = find_matching_paren(content, pos)
-                if end < 0:
-                    search_start = pos + 1
-                    continue
-                block_text = content[pos : end + 1]
-                if re.search(
-                    r'\(property\s+"Reference"\s+"' + re.escape(reference) + r'"',
-                    block_text,
-                ):
-                    # A multi-unit part places each unit as its own block under
-                    # the same reference, so deleting by reference alone takes
-                    # the whole part. `unit` narrows it to one placement.
-                    if unit is not None:
-                        um = re.search(r"\(unit\s+(\d+)\)", block_text)
-                        if not um or int(um.group(1)) != int(unit):
-                            search_start = end + 1
-                            continue
-                    blocks_to_delete.append((pos, end))
-                search_start = end + 1
-
-            if not blocks_to_delete:
-                if unit is not None:
-                    return {
-                        "success": False,
-                        "message": (
-                            f"Component '{reference}' has no unit {unit} in this schematic "
-                            "(note: this tool removes schematic symbols, use delete_component "
-                            "for PCB footprints)"
-                        ),
-                    }
-                return {
-                    "success": False,
-                    "message": f"Component '{reference}' not found in schematic (note: this tool removes schematic symbols, use delete_component for PCB footprints)",
-                }
-
-            # Compute the doomed symbol's pin world positions BEFORE removal so
-            # the optional label cleanup knows where its labels sat.
-            target_pin_positions: List[Tuple[float, float]] = []
-            label_cleanup_warning: Optional[str] = None
-            if delete_attached_labels:
-                try:
-                    target_pin_positions = self._pin_positions_for_reference(
-                        content, reference, unit
-                    )
-                    if not target_pin_positions:
-                        logger.warning(
-                            "deleteAttachedLabels: no pin positions resolvable "
-                            "for %s (missing lib_symbols entry?); skipping "
-                            "label cleanup",
-                            reference,
-                        )
-                except Exception as e:
-                    label_cleanup_warning = f"could not compute pin positions: {e}"
-                    logger.warning("deleteAttachedLabels: %s", label_cleanup_warning)
-
-            # Delete from back to front to preserve character offsets
-            for b_start, b_end in sorted(blocks_to_delete, reverse=True):
-                # Include any leading newline/whitespace before the block
-                trim_start = b_start
-                while trim_start > 0 and content[trim_start - 1] in (" ", "\t"):
-                    trim_start -= 1
-                if trim_start > 0 and content[trim_start - 1] == "\n":
-                    trim_start -= 1
-                content = content[:trim_start] + content[b_end + 1 :]
-
-            with open(sch_file, "w", encoding="utf-8", newline="") as f:
-                f.write(content)
-
-            deleted_count = len(blocks_to_delete)
-            logger.info(f"Deleted {deleted_count} instance(s) of {reference} from {sch_file.name}")
-            result = {
-                "success": True,
-                "reference": reference,
-                "deleted_count": deleted_count,
-                "schematic": str(sch_file),
-            }
-
-            if delete_attached_labels:
-                if label_cleanup_warning is not None:
-                    result["deleted_labels"] = []
-                    result["deleted_label_count"] = 0
-                    result["labelCleanupWarning"] = label_cleanup_warning
-                else:
-                    result.update(self._delete_dangling_labels_at(sch_file, target_pin_positions))
-
-            return result
-
+            return delete_symbols(params)
         except Exception as e:
-            logger.error(f"Error deleting schematic component: {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
-            return {"success": False, "message": str(e)}
-
-    @staticmethod
-    def _pin_positions_for_reference(
-        content: str, reference: str, unit: Optional[int] = None
-    ) -> List[Tuple[float, float]]:
-        """World (x, y) positions of every pin of every placed instance whose
-        Reference property equals ``reference``.
-
-        ``unit`` restricts this to one placement of a multi-unit part, matching
-        the units the caller actually deleted.
-
-        Builds a mini document of [lib_symbols] + [matching placed symbols]
-        and reuses WireManager._collect_pin_positions, which applies the
-        authoritative unit-aware y-negate/mirror/rotate/translate transform.
-        Returns [] when the symbol has no lib_symbols entry.
-        """
-        sym = sexpdata.Symbol("symbol")
-        lib_symbols = sexpdata.Symbol("lib_symbols")
-        prop = sexpdata.Symbol("property")
-        unit_sym = sexpdata.Symbol("unit")
-
-        def _instance_unit(instance: list) -> Optional[int]:
-            for part in instance[1:]:
-                if isinstance(part, list) and len(part) >= 2 and part[0] == unit_sym:
-                    try:
-                        return int(part[1])
-                    except (TypeError, ValueError):
-                        return None
-            return None
-
-        data = sexpdata.loads(content)
-        mini_doc: list = []
-        for item in data:
-            if not (isinstance(item, list) and item):
-                continue
-            if item[0] == lib_symbols:
-                mini_doc.append(item)
-                continue
-            if item[0] != sym:
-                continue
-            # Placed instance whose (property "Reference" "<ref>") matches
-            for part in item[1:]:
-                if (
-                    isinstance(part, list)
-                    and len(part) >= 3
-                    and part[0] == prop
-                    and str(part[1]) == "Reference"
-                    and str(part[2]) == reference
-                ):
-                    if unit is None or _instance_unit(item) == int(unit):
-                        mini_doc.append(item)
-                    break
-        return WireManager._collect_pin_positions(mini_doc)
-
-    @staticmethod
-    def _delete_dangling_labels_at(
-        sch_file: Path,
-        target_positions: List[Tuple[float, float]],
-        tolerance: float = 0.5,
-    ) -> Dict[str, Any]:
-        """Delete net labels left dangling at a removed symbol's pin positions.
-
-        Re-reads ``sch_file`` (the symbol is already gone) and removes every
-        label/global_label/hierarchical_label whose anchor lies within
-        ``tolerance`` mm of one of ``target_positions`` — unless the label is
-        still attached to something else: coincident with a remaining
-        component pin, coincident with a wire endpoint, or lying strictly on
-        a wire segment. Never raises; cleanup failure is reported via
-        ``labelCleanupWarning``.
-        """
-        try:
-            if not target_positions:
-                return {"deleted_labels": [], "deleted_label_count": 0}
-
-            with open(sch_file, "r", encoding="utf-8") as f:
-                sch_content = f.read()
-            sch_data = sexpdata.loads(sch_content)
-
-            remaining_pins = WireManager._collect_pin_positions(sch_data)
-            wire_endpoints = WireManager._collect_wire_endpoints(sch_data)
-            wire_segments = [
-                parsed
-                for parsed in (WireManager._parse_wire(item) for item in sch_data)
-                if parsed is not None
-            ]
-
-            def _near(x: float, y: float, points: List[Tuple[float, float]]) -> bool:
-                return any(
-                    abs(x - px) <= tolerance and abs(y - py) <= tolerance for px, py in points
-                )
-
-            label_types = {
-                sexpdata.Symbol("label"),
-                sexpdata.Symbol("global_label"),
-                sexpdata.Symbol("hierarchical_label"),
-            }
-            at_sym = sexpdata.Symbol("at")
-
-            deleted: List[Dict[str, Any]] = []
-            doomed_indices: List[int] = []
-            for i, item in enumerate(sch_data):
-                if not (isinstance(item, list) and item and item[0] in label_types):
-                    continue
-                at_entry = next(
-                    (p for p in item[1:] if isinstance(p, list) and len(p) >= 3 and p[0] == at_sym),
-                    None,
-                )
-                if at_entry is None:
-                    continue
-                x, y = float(at_entry[1]), float(at_entry[2])
-                if not _near(x, y, target_positions):
-                    continue
-                # Attachment guards: keep the label if it still serves live
-                # connectivity.
-                if _near(x, y, remaining_pins):
-                    continue
-                if _near(x, y, wire_endpoints):
-                    continue
-                if any(
-                    WireManager._point_strictly_on_wire(x, y, x1, y1, x2, y2)
-                    for (x1, y1), (x2, y2), _w, _t in wire_segments
-                ):
-                    continue
-                doomed_indices.append(i)
-                deleted.append(
-                    {
-                        "text": str(item[1]) if len(item) > 1 else "",
-                        "type": str(item[0]),
-                        "position": {"x": x, "y": y},
-                    }
-                )
-
-            if doomed_indices:
-                for i in reversed(doomed_indices):
-                    del sch_data[i]
-                with open(sch_file, "w", encoding="utf-8", newline="") as f:
-                    f.write(kicad_dumps(sch_data))
-                logger.info(
-                    "Deleted %d dangling label(s) at removed pin positions",
-                    len(deleted),
-                )
-
-            return {"deleted_labels": deleted, "deleted_label_count": len(deleted)}
-        except Exception as e:
-            logger.warning(f"Label cleanup after component delete failed: {e}")
-            return {
-                "deleted_labels": [],
-                "deleted_label_count": 0,
-                "labelCleanupWarning": str(e),
-            }
+            logger.exception("Error deleting schematic component")
+            return {"success": False, "message": f"Nothing was deleted: {e}"}
 
     @staticmethod
     def _escape_sexpr_string(value: str) -> str:
@@ -935,9 +633,8 @@ class SchematicHandlersMixin:
                         )
             if field_positions is not None:
                 for field_name, pos in field_positions.items():
-                    x = pos.get("x", 0)
-                    y = pos.get("y", 0)
-                    angle = pos.get("angle", 0)
+                    x, y = _xy(pos) or (0, 0)
+                    angle = pos.get("angle", 0) if isinstance(pos, dict) else 0
                     block_text = re.sub(
                         r'(\(property\s+"'
                         + re.escape(field_name)
@@ -1072,6 +769,32 @@ class SchematicHandlersMixin:
         )
 
     def _handle_get_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Position, fields and flags of one part (``reference``) or several (``references``).
+
+        Several come back as ``components``; those not on the sheet are named in
+        ``missing``.
+        """
+        references = wanted_references(params)
+        path = params.get("schematicPath")
+        if path and params.get("references") and Path(path).exists():
+            found = [
+                self._schematic_component({"schematicPath": path, "reference": r})
+                for r in references
+            ]
+            missing = [r for r, c in zip(references, found) if not c["success"]]
+            message = missing_reference_message(missing, Path(path)) if missing else ""
+            if len(missing) == len(references):
+                return {"success": False, "message": message}
+            reply: Dict[str, Any] = {
+                "success": True,
+                "components": [c for c in found if c["success"]],
+            }
+            if missing:
+                reply["missing"] = message
+            return reply
+        return self._schematic_component(params)
+
+    def _schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Return full component info: position and all field values with their (at x y angle) positions."""
         logger.info("Getting schematic component info")
         try:
@@ -1141,7 +864,8 @@ class SchematicHandlersMixin:
             if block_start is None or block_end is None:
                 return {
                     "success": False,
-                    "message": f"Component '{reference}' not found in schematic",
+                    "message": f"Component '{reference}' not found in schematic: "
+                    + missing_reference_message([reference], sch_file),
                 }
 
             block_text = content[block_start : block_end + 1]
@@ -1189,10 +913,18 @@ class SchematicHandlersMixin:
                     "y": float(y),
                     "angle": float(angle),
                 }
+                # Where a hidden field stands does not matter to a reader.
+                field_end = find_matching_paren(block_text, m.start())
+                if hidden(sexpdata.loads(block_text[m.start() : field_end + 1])):
+                    fields[name]["hidden"] = True
 
+            lib_id = re.search(r"\(lib_id\s+" + QUOTED_VALUE + r"\s*\)", block_text)
+            mirror = re.search(r"\(mirror\s+([xy])\s*\)", block_text)
             return {
                 "success": True,
                 "reference": reference,
+                "symbol": unescape_sexpr_string(lib_id.group(1)) if lib_id else "",
+                "mirror": mirror.group(1) if mirror else "",
                 "position": comp_pos,
                 "fields": fields,
                 "flags": read_flags(content, block_text),
@@ -1206,171 +938,66 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_add_schematic_wire(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Add a wire to a schematic using WireManager, with optional pin snapping"""
+        """Draw one wire; its ends snap to the nearest pin, label or sheet pin.
+
+        The response says what each end stands on. Snapping nothing used to be
+        silent, so a wire drawn from a miscalculated pin position was reported as
+        a success while floating next to the pin it was meant for (#404).
+        """
         logger.info("Adding wire to schematic")
-        try:
-            from pathlib import Path
+        points = params.get("waypoints")
+        if not params.get("schematicPath"):
+            return {"success": False, "message": "Schematic path is required"}
+        if not points or len(points) < 2:
+            return {"success": False, "message": "At least 2 waypoints are required"}
+        result = self._draw_wires(params, [points])
+        if not result.get("success"):
+            return result
+        [wire] = result["wires"]
+        message = "; ".join(["Wire added successfully", *wire["snapped"]])
+        if wire["warnings"]:
+            message += ". Warning: " + " ".join(wire["warnings"])
+            result["warnings"] = wire["warnings"]
+        result["message"] = message
+        result["endpoints"] = {"start": wire["start"], "end": wire["end"]}
+        return result
 
-            from commands.wire_manager import WireManager
-
-            schematic_path = params.get("schematicPath")
-            points = params.get("waypoints")
-            properties = params.get("properties", {})
-            snap_to_pins = params.get("snapToPins", True)
-            snap_tolerance = params.get("snapTolerance", 1.0)
-
-            if not schematic_path:
-                return {"success": False, "message": "Schematic path is required"}
-            if not points or len(points) < 2:
-                return {
-                    "success": False,
-                    "message": "At least 2 waypoints are required",
-                }
-
-            # Make a mutable copy of points
-            points = [list(p) for p in points]
-
-            # Pin snapping: adjust first and last endpoints to nearest pin.
-            # The response says what happened to each endpoint. Snapping
-            # nothing used to be silent, so a wire drawn from a miscalculated
-            # pin position was reported as a success while floating next to
-            # the pin it was meant for (#404).
-            snapped_info: List[str] = []
-            warnings: List[str] = []
-            endpoints: Dict[str, Dict[str, Any]] = {
-                "start": {"position": list(points[0]), "snapped": False},
-                "end": {"position": list(points[-1]), "snapped": False},
+    def _handle_batch_add_wires(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Draw many wires in one write, each like add_schematic_wire, or none of them."""
+        logger.info("Adding wires to schematic")
+        wires = params.get("wires")
+        if not params.get("schematicPath"):
+            return {"success": False, "message": "Schematic path is required"}
+        if not isinstance(wires, list) or not wires:
+            return {
+                "success": False,
+                "message": "wires must be a list of point lists, e.g. "
+                "[[[50.8, 50.8], [63.5, 50.8]], [[63.5, 50.8], [63.5, 60.96]]]",
             }
-            if snap_to_pins:
-                from commands.schematic_analysis import points_on_wires
-                from commands.pin_locator import PinLocator
+        result = self._draw_wires(params, wires)
+        if result.get("success"):
+            result["message"] = f"Added {len(wires)} wire(s)"
+        return result
 
-                locator = PinLocator()
-                sch_path = Path(schematic_path)
-
-                # Load schematic via the guarded loader so a parse failure
-                # surfaces a diagnosed SchematicLoadError instead of a crash.
-                sch = SchematicManager.load_schematic(str(sch_path))
-
-                # Collect all pin locations: list of (ref, pin_num, [x, y])
-                all_pins = []
-                for symbol in sch.symbol:
-                    if not hasattr(symbol.property, "Reference"):
-                        continue
-                    ref = symbol.property.Reference.value
-                    if ref.startswith("_TEMPLATE"):
-                        continue
-                    pin_locs = locator.get_all_symbol_pins(sch_path, ref)
-                    for pin_num, coords in pin_locs.items():
-                        all_pins.append((ref, pin_num, coords))
-
-                def find_nearest_pin(point: Any) -> Any:
-                    """Return (ref, pin_num, coords, distance) of the closest pin."""
-                    best = None
-                    for ref, pin_num, coords in all_pins:
-                        dx = point[0] - coords[0]
-                        dy = point[1] - coords[1]
-                        dist = (dx * dx + dy * dy) ** 0.5
-                        if best is None or dist < best[3]:
-                            best = (ref, pin_num, coords, dist)
-                    return best
-
-                # An end on another wire is a branch: it gets a junction dot and
-                # is no more floating than an end on a pin.
-                joins_start, joins_end = points_on_wires(sch_path, [points[0], points[-1]])
-
-                for label, index, joins_wire in (
-                    ("start", 0, joins_start),
-                    ("end", -1, joins_end),
-                ):
-                    requested = points[index]
-                    info = endpoints[label]
-                    match = find_nearest_pin(requested)
-                    if joins_wire and (match is None or match[3] > snap_tolerance):
-                        info["joinsWire"] = True
-                        continue
-                    if match is None:
-                        warnings.append(
-                            f"{label} point [{requested[0]}, {requested[1]}] was not snapped: "
-                            "the schematic has no symbol pins"
-                        )
-                        continue
-                    ref, pin_num, coords, dist = match
-                    info["nearestPin"] = {
-                        "reference": ref,
-                        "pin": pin_num,
-                        "position": [coords[0], coords[1]],
-                    }
-                    info["nearestPinDistance"] = round(dist, 4)
-                    if dist <= snap_tolerance:
-                        logger.info(
-                            f"Snapped {label} point {requested} -> {coords} ({ref}/{pin_num})"
-                        )
-                        snapped_info.append(
-                            f"{label} snapped to {ref}/{pin_num} at [{coords[0]}, {coords[1]}]"
-                        )
-                        points[index] = list(coords)
-                        info["position"] = list(coords)
-                        info["snapped"] = True
-                    else:
-                        warnings.append(
-                            f"{label} point [{requested[0]}, {requested[1]}] is {dist:.2f} mm from "
-                            f"the nearest pin {ref}/{pin_num} at [{coords[0]}, {coords[1]}], "
-                            f"outside snapTolerance {snap_tolerance} mm; the endpoint was left "
-                            "where it was and the wire may be floating"
-                        )
-
-            # Extract wire properties
-            stroke_width = properties.get("stroke_width", 0)
-            stroke_type = properties.get("stroke_type", "default")
-
-            # Use WireManager for S-expression manipulation
-            if len(points) == 2:
-                success = WireManager.add_wire(
-                    Path(schematic_path),
-                    points[0],
-                    points[1],
-                    stroke_width=stroke_width,
-                    stroke_type=stroke_type,
-                )
-            else:
-                success = WireManager.add_polyline_wire(
-                    Path(schematic_path),
-                    points,
-                    stroke_width=stroke_width,
-                    stroke_type=stroke_type,
-                )
-
-            if success:
-                from commands.schematic_analysis import open_pin_warnings, open_pins_on_wires
-
-                passed_over = open_pins_on_wires(Path(schematic_path), waypoints=points)
-                warnings.extend(open_pin_warnings(passed_over))
-                message = "Wire added successfully"
-                if snapped_info:
-                    message += "; " + "; ".join(snapped_info)
-                if warnings:
-                    message += ". Warning: " + " ".join(warnings)
+    def _draw_wires(self, params: Dict[str, Any], wires: List[Any]) -> Dict[str, Any]:
+        path = Path(params["schematicPath"])
+        properties = params.get("properties", {})
+        try:
+            if not path.exists():
+                return {"success": False, "message": f"Schematic not found: {path}"}
+            result = add_wires(
+                path,
+                wires,
+                snap=params.get("snapToPins", True),
+                tolerance=params.get("snapTolerance", 1.0),
+                stroke_width=properties.get("stroke_width", 0),
+                stroke_type=properties.get("stroke_type", "default"),
+            )
+            if result.get("success"):
                 self._reload_kicad_schematic()
-                result: Dict[str, Any] = {
-                    "success": True,
-                    "message": message,
-                    "endpoints": endpoints,
-                }
-                if passed_over:
-                    result["pinsPassedOver"] = passed_over
-                if warnings:
-                    result["warnings"] = warnings
-                return result
-            else:
-                return {"success": False, "message": "Failed to add wire"}
-        except SchematicLoadError as e:
-            return e.to_response()
+            return result
         except Exception as e:
             logger.error(f"Error adding wire to schematic: {str(e)}")
-            import traceback
-
-            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "message": str(e),
@@ -1616,54 +1243,54 @@ class SchematicHandlersMixin:
             }
 
     def _handle_get_schematic_pin_locations(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Return exact pin endpoint coordinates for a schematic component"""
+        """Every pin of one or more parts: where it is and which net it is on.
+
+        ``parts`` holds one entry per placed unit. For a single reference, ``pins``
+        repeats its pins by number with KiCad's pin angle.
+        """
         logger.info("Getting schematic pin locations")
         try:
-            from pathlib import Path
-
-            from commands.pin_locator import PinLocator
-
             schematic_path = params.get("schematicPath")
-            reference = params.get("reference")
-
-            if not all([schematic_path, reference]):
+            references = wanted_references(params)
+            if not schematic_path or not references:
                 return {
                     "success": False,
-                    "message": "Missing required parameters: schematicPath, reference",
+                    "message": "Missing required parameters: schematicPath, and reference "
+                    'or references, e.g. references: ["U1", "R1"]',
                 }
+            path = Path(schematic_path)
+            if not path.exists():
+                return {"success": False, "message": f"Schematic not found: {schematic_path}"}
 
-            locator = PinLocator()
-            all_pins = locator.get_all_symbol_pins(Path(schematic_path), reference)
+            placed = read_parts(path, references)
+            order = {r: i for i, r in enumerate(references)}
+            placed.sort(key=lambda p: order[p.reference])
+            missing = [r for r in references if r not in {p.reference for p in placed}]
+            if not placed:
+                return {"success": False, "message": missing_reference_message(missing, path)}
 
-            if not all_pins:
-                return {
-                    "success": False,
-                    "message": f"No pins found for {reference} — check reference and schematic path",
+            result: Dict[str, Any] = {"success": True}
+            if params.get("nets", True):
+                nets = project_nets(path)
+                add_nets(placed, nets)
+                if nets.problem:
+                    result["netsMissing"] = nets.problem
+            result["parts"] = [p.as_dict() for p in placed]
+            if missing:
+                result["missing"] = missing_reference_message(missing, path)
+            if len(references) == 1:
+                result["reference"] = references[0]
+                result["pins"] = {
+                    pin.number: {
+                        "x": pin.x,
+                        "y": pin.y,
+                        "name": pin.name or pin.number,
+                        "angle": pin.angle,
+                    }
+                    for part in placed
+                    for pin in part.pins
                 }
-
-            # Enrich with pin names and angles from the symbol definition
-            pins_def = (
-                locator.get_symbol_pins(
-                    Path(schematic_path),
-                    locator._get_lib_id(Path(schematic_path), reference),
-                )
-                if hasattr(locator, "_get_lib_id")
-                else {}
-            )
-
-            result = {}
-            for pin_num, coords in all_pins.items():
-                # Rounded to KiCad's schematic resolution (0.0001 mm), so the values read
-                # the same as the file: 439.42, not 439.41999999999996 (#521).
-                entry = {"x": round(coords[0], 4), "y": round(coords[1], 4)}
-                if pin_num in pins_def:
-                    entry["name"] = pins_def[pin_num].get("name", pin_num)
-                    entry["angle"] = (
-                        locator.get_pin_angle(Path(schematic_path), reference, pin_num) or 0
-                    )
-                result[pin_num] = entry
-
-            return {"success": True, "reference": reference, "pins": result}
+            return result
 
         except Exception as e:
             logger.error(f"Error getting pin locations: {e}")
@@ -1869,8 +1496,59 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_list_schematic_nets(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """List all nets in a schematic with their connections"""
+        """Every net with its pins, from KiCad's netlist of the whole project.
+
+        For a sub-sheet, the nets that have a pin on it. Without kicad-cli the
+        nets come from tracing labels and wires, which knows only named nets;
+        ``source`` says which of the two answered.
+        """
         logger.info("Listing schematic nets")
+        given = params.get("schematicPath")
+        problem = ""
+        if given and Path(given).is_file():
+            try:
+                found = project_nets(Path(given))
+                if found.netlist is not None:
+                    return self._nets_from_netlist(Path(given), found)
+                problem = found.problem
+            except Exception as e:
+                problem = str(e)
+        result = self._trace_schematic_nets(params)
+        if result.get("success"):
+            result["source"] = "traced"
+            result["sourceNote"] = problem
+        return result
+
+    @staticmethod
+    def _nets_from_netlist(path: Path, found: ProjectNets) -> Dict[str, Any]:
+        here = sheet_references(path) if found.is_sub_sheet else None
+        nets, open_pins = [], {}
+        for name, pins in found.nets.items():
+            if here is not None and not any(ref in here for ref, _pin in pins):
+                continue
+            if name.startswith("unconnected-("):
+                for ref, pin in pins:
+                    open_pins.setdefault(ref, []).append(pin)
+                continue
+            nets.append(
+                {
+                    "name": name,
+                    "connections": [{"component": ref, "pin": pin} for ref, pin in pins],
+                    "connected_pin_count": len(pins),
+                }
+            )
+        return {
+            "success": True,
+            "nets": nets,
+            "count": len(nets),
+            "openPins": open_pins,
+            "source": "kicad-cli",
+            "root": str(found.root),
+            "isSubSheet": found.is_sub_sheet,
+        }
+
+    def _trace_schematic_nets(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """The named nets, found by following labels and wires."""
         try:
             from commands.pin_locator import PinLocator
             from commands.wire_connectivity import (
@@ -2127,111 +1805,15 @@ class SchematicHandlersMixin:
         return f"Component {reference} has no unit {unit}; units placed here: {placed}"
 
     def _handle_move_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Move a schematic component to a new position, dragging connected wires."""
+        """Move schematic parts and keep their connections."""
         logger.info("Moving schematic component")
+        from commands.schematic_moves import move_symbols
+
         try:
-            from commands.wire_dragger import WireDragger
-
-            schematic_path = params.get("schematicPath")
-            reference = params.get("reference")
-            position = params.get("position", {})
-            new_x = position.get("x")
-            new_y = position.get("y")
-            preserve_wires = params.get("preserveWires", True)
-            straighten = params.get("straightenWires", True)
-            unit = params.get("unit")
-
-            if not schematic_path or not reference:
-                return {
-                    "success": False,
-                    "message": "schematicPath and reference are required",
-                }
-            if new_x is None or new_y is None:
-                return {
-                    "success": False,
-                    "message": "position with x and y is required",
-                }
-
-            with open(schematic_path, "r", encoding="utf-8") as f:
-                sch_data = sexpdata.loads(f.read())
-
-            # Find symbol and record old position
-            found = WireDragger.find_symbol(sch_data, reference, unit)
-            if found is None:
-                return {
-                    "success": False,
-                    "message": self._unit_not_found_message(sch_data, reference, unit),
-                }
-            _, old_x, old_y = found[0], found[1], found[2]
-            old_position = {"x": old_x, "y": old_y}
-
-            drag_summary = {}
-            if preserve_wires:
-                # Compute pin world positions before and after the move
-                pin_positions = WireDragger.compute_pin_positions(
-                    sch_data, reference, float(new_x), float(new_y), unit
-                )
-                # Build old→new coordinate map (deduplicate coincident pins)
-                old_to_new = {}
-                for _pin, (old_xy, new_xy) in pin_positions.items():
-                    if old_xy in old_to_new:
-                        logger.warning(
-                            f"move_schematic_component: pin {_pin!r} of {reference!r} "
-                            f"shares old position {old_xy} with another pin; "
-                            f"keeping first entry, skipping duplicate"
-                        )
-                        continue
-                    old_to_new[old_xy] = new_xy
-
-                # Everything that must stay put while bends are straightened:
-                # the pins of every other symbol, plus this symbol's own pins at
-                # their new positions (they are the ends we just dragged).
-                anchors = set(
-                    WireDragger.get_all_stationary_pin_positions(sch_data, reference, unit).keys()
-                )
-                anchors.update(new_xy for (_old, new_xy) in pin_positions.values())
-
-                drag_summary = WireDragger.drag_wires(
-                    sch_data, old_to_new, anchor_points=anchors, straighten=straighten
-                )
-
-                # Synthesize wires for touching-pin connections after dragging,
-                # so drag_wires doesn't accidentally move and collapse the new wire.
-                wires_synthesized = WireDragger.synthesize_touching_pin_wires(
-                    sch_data, reference, pin_positions, moved_unit=unit
-                )
-                drag_summary["wires_synthesized"] = wires_synthesized
-
-            # Update symbol position
-            WireDragger.update_symbol_position(
-                sch_data, reference, float(new_x), float(new_y), unit
-            )
-
-            WireManager.sync_junctions(sch_data)
-
-            with open(schematic_path, "w", encoding="utf-8", newline="") as f:
-                f.write(kicad_dumps(sch_data))
-
-            return {
-                "success": True,
-                "oldPosition": old_position,
-                "newPosition": {"x": new_x, "y": new_y},
-                "unit": unit,
-                "wiresMoved": drag_summary.get("endpoints_moved", 0),
-                "wiresRemoved": drag_summary.get("wires_removed", 0),
-                "wiresSynthesized": drag_summary.get("wires_synthesized", 0),
-                "labelsMoved": drag_summary.get("labels_moved", 0),
-                "noConnectsMoved": drag_summary.get("no_connects_moved", 0),
-                "wiresStraightened": drag_summary.get("wires_straightened", 0),
-                "wiresLeftDiagonal": drag_summary.get("wires_left_diagonal", 0),
-            }
-
+            return move_symbols(params)
         except Exception as e:
-            logger.error(f"Error moving schematic component: {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
-            return {"success": False, "message": str(e)}
+            logger.exception("Error moving schematic component")
+            return {"success": False, "message": f"Nothing was moved: {e}"}
 
     def _handle_rotate_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Rotate and/or mirror a schematic component, dragging connected wires."""
@@ -2366,32 +1948,53 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_delete_schematic_wire(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Delete a wire from the schematic matching start/end points"""
+        """Delete straight wires, one (``start``, ``end``) or several (``wires``), or none.
+
+        A line that KiCad split into pieces at junctions is deleted as a whole.
+        """
         logger.info("Deleting schematic wire")
         try:
             schematic_path = params.get("schematicPath")
-            start = params.get("start", {})
-            end = params.get("end", {})
-
             if not schematic_path:
                 return {"success": False, "message": "schematicPath is required"}
+            asked = list(params.get("wires") or [])
+            if params.get("start") is not None or params.get("end") is not None:
+                asked.insert(0, [params.get("start"), params.get("end")])
+            lines: List[Tuple[List[float], List[float]]] = []
+            for wire in asked:
+                points = [_xy(p) for p in wire] if isinstance(wire, (list, tuple)) else []
+                corners = [p for p in points if p is not None]
+                if len(corners) < 2 or len(corners) != len(points):
+                    return {
+                        "success": False,
+                        "message": f"Nothing was deleted. {wire} is no wire: give its two ends, "
+                        "e.g. [[50.8, 50.8], [63.5, 50.8]]",
+                    }
+                lines += zip(corners, corners[1:])
+            if not lines:
+                return {
+                    "success": False,
+                    "message": "Give start and end, or wires, e.g. "
+                    "wires: [[[50.8, 50.8], [63.5, 50.8]]]",
+                }
 
-            from pathlib import Path
-
-            from commands.wire_manager import WireManager
-
-            start_point = [start.get("x", 0), start.get("y", 0)]
-            end_point = [end.get("x", 0), end.get("y", 0)]
-
-            deleted = WireManager.delete_wire(Path(schematic_path), start_point, end_point)
-            if deleted:
-                return {"success": True}
-            return self._delete_wire_miss(Path(schematic_path), start_point, end_point)
+            path = Path(schematic_path)
+            result = delete_wires(path, lines)
+            if result["success"]:
+                return result
+            misses = [self._delete_wire_miss(path, *lines[i]) for i in result["missed"]]
+            if len(lines) == 1:
+                return misses[0]
+            found = len(lines) - len(misses)
+            return {
+                "success": False,
+                "message": f"Nothing was deleted: {len(misses)} of {len(lines)} wires are not "
+                f"there ({found} are). " + " ".join(m["message"] for m in misses),
+                "misses": misses,
+            }
 
         except Exception as e:
             logger.error(f"Error deleting schematic wire: {e}")
-            import traceback
-
             logger.error(traceback.format_exc())
             return {"success": False, "message": str(e)}
 
@@ -2401,13 +2004,10 @@ class SchematicHandlersMixin:
     ) -> Dict[str, Any]:
         """Explain a delete_schematic_wire miss (#521).
 
-        A delete removes one stored segment whose two end points are both within 0.5 mm of
-        start and end. The usual misses are a run KiCad split into several segments (at a
-        junction or a T) and a point that is not where the wire is stored, so list the
-        segments at each point with their stored coordinates.
+        A delete removes the wire segment, or the straight run of segments, between two
+        points. The usual miss is a point that is not where the wire is stored, or a line
+        with a corner or a gap, so list the segments at each point as they are stored.
         """
-        from commands.wire_manager import WireManager
-
         at_start = WireManager.wires_touching(schematic_path, start_point)
         at_end = WireManager.wires_touching(schematic_path, end_point)
 
@@ -2426,10 +2026,10 @@ class SchematicHandlersMixin:
             return f"Wires at {label} {where}: " + "; ".join(parts) + "."
 
         message = (
-            "No matching wire found. A delete removes one wire segment whose two stored end "
-            "points are both within 0.5 mm of start and end (in either order); a run split "
-            "into several segments at a junction or a T has to be deleted one segment at a "
-            "time. "
+            f"No matching wire found from {fmt(dict(zip('xy', start_point)))} to "
+            f"{fmt(dict(zip('xy', end_point)))}. A delete removes one straight wire whose stored "
+            "ends are within 0.5 mm of start and end; a line with a corner is given with the "
+            "corner as a further point. "
             + describe("start", start_point, at_start)
             + " "
             + describe("end", end_point, at_end)
@@ -2496,10 +2096,11 @@ class SchematicHandlersMixin:
 
             schematic_path = params.get("schematicPath")
             net_name = params.get("netName")
-            new_position = params.get("newPosition", {})
-            new_x = new_position.get("x")
-            new_y = new_position.get("y")
+            new_x, new_y = _xy(params.get("newPosition")) or (None, None)
             current_position = params.get("currentPosition")
+            current = _xy(current_position)
+            if current_position is not None and current is None:
+                return {"success": False, "message": f"currentPosition must be {_POSITION_SHAPES}"}
             label_type = params.get("labelType")
 
             if not schematic_path or not net_name:
@@ -2546,9 +2147,8 @@ class SchematicHandlersMixin:
                 at_entry = item[at_idx]
                 old_x, old_y = float(at_entry[1]), float(at_entry[2])
 
-                if current_position is not None:
-                    cx = current_position.get("x", 0)
-                    cy = current_position.get("y", 0)
+                if current is not None:
+                    cx, cy = current
                     if not (abs(old_x - cx) < TOLERANCE and abs(old_y - cy) < TOLERANCE):
                         continue
 
@@ -2730,6 +2330,13 @@ class SchematicHandlersMixin:
                     "message": f"No wire found at ({x},{y}) — point may not be connected",
                 }
 
+            if result["net"] is None and result["pins"]:
+                # No label or power symbol names it; KiCad still has a name for it.
+                first = result["pins"][0]
+                name = project_nets(Path(schematic_path)).net_of(first["component"], first["pin"])
+                if name:
+                    result["net"], result["netIsUnnamed"] = name, True
+
             return {"success": True, **result}
 
         except Exception as e:
@@ -2907,74 +2514,22 @@ class SchematicHandlersMixin:
     def _handle_add_sheet_pin(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Add a sheet pin to a sheet block on the parent schematic."""
         logger.info("Adding sheet pin to schematic")
+        from commands.schematic_sheets import add_pin
+
         try:
-            from commands.wire_manager import WireManager
-
-            schematic_path = params.get("schematicPath")
-            sheet_name = params.get("sheetName")
-            pin_name = params.get("pinName")
-            pin_type = params.get("pinType", "bidirectional")
-            position = _xy(params.get("position"))
-            orientation = params.get("orientation", 0)
-
-            if not schematic_path:
-                return {"success": False, "message": "schematicPath is required"}
-            if not sheet_name:
-                return {"success": False, "message": "sheetName is required"}
-            if not pin_name:
-                return {"success": False, "message": "pinName is required"}
-            if not position or len(position) != 2:
-                return {"success": False, "message": f"position is required, as {_POSITION_SHAPES}"}
-            if pin_type not in ("input", "output", "bidirectional"):
-                return {
-                    "success": False,
-                    "message": "pinType must be input, output, or bidirectional",
-                }
-
-            sch_file = Path(schematic_path)
-            if not sch_file.exists():
-                return {
-                    "success": False,
-                    "message": f"Schematic not found: {schematic_path}",
-                }
-
-            with open(sch_file, "r", encoding="utf-8") as f:
-                content = f.read()
-
-            modified, success = WireManager.add_sheet_pin(
-                content,
-                sheet_name,
-                pin_name,
-                pin_type,
-                position,
-                orientation=orientation,
-            )
-
-            if not success:
-                return {
-                    "success": False,
-                    "message": f"Sheet '{sheet_name}' not found in {schematic_path}",
-                }
-
-            with open(sch_file, "w", encoding="utf-8", newline="") as f:
-                f.write(modified)
-
-            return {
-                "success": True,
-                "message": (
-                    f"Added sheet pin '{pin_name}' ({pin_type}) " f"to sheet '{sheet_name}'"
-                ),
-            }
-
+            return add_pin(params)
         except Exception as e:
-            logger.error(f"Error adding sheet pin: {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
+            logger.exception("Error adding sheet pin")
             return {"success": False, "message": str(e)}
 
     def _handle_run_erc(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Run Electrical Rules Check on a schematic via kicad-cli"""
+        """KiCad's Electrical Rules Check, on the whole project the sheet belongs to.
+
+        A sub-sheet checked alone gives errors that are none (its hierarchical
+        labels have no parent) and hides others, so the check runs on the root;
+        ``sheetOnly`` checks the given file alone. ``violations`` has every
+        violation; ``groups`` the same ones by type and sheet, naming pins.
+        """
         logger.info("Running ERC on schematic")
         import subprocess
         import tempfile
@@ -2987,6 +2542,10 @@ class SchematicHandlersMixin:
                     "message": "Schematic file not found",
                     "errorDetails": f"Path does not exist: {schematic_path}",
                 }
+
+            given = Path(schematic_path)
+            checked = given if params.get("sheetOnly") else project_root(given)
+            is_sub_sheet = checked.resolve() != given.resolve()
 
             kicad_cli = self.design_rule_commands._find_kicad_cli()
             if not kicad_cli:
@@ -3010,7 +2569,7 @@ class SchematicHandlersMixin:
                     "json",
                     "--output",
                     json_output,
-                    schematic_path,
+                    str(checked),
                 ]
                 logger.info(f"Running ERC command: {' '.join(cmd)}")
 
@@ -3043,11 +2602,11 @@ class SchematicHandlersMixin:
                 # KiCad 9 nests violations under sheets[].violations
                 # instead of (or in addition to) the top-level violations
                 # array used by KiCad 8.
-                all_violations = erc_data.get("violations", [])
+                by_sheet = [("", erc_data.get("violations", []))]
                 for sheet in erc_data.get("sheets", []):
-                    all_violations.extend(sheet.get("violations", []))
+                    by_sheet.append((sheet.get("path", ""), sheet.get("violations", [])))
 
-                for v in all_violations:
+                for sheet_path, v in ((p, v) for p, found in by_sheet for v in found):
                     vseverity = v.get("severity", "error")
                     items = v.get("items", [])
                     loc = {}
@@ -3062,10 +2621,11 @@ class SchematicHandlersMixin:
                             "severity": vseverity,
                             "message": v.get("description", ""),
                             "location": loc,
+                            "sheet": sheet_path,
+                            "items": [describe_item(item) for item in items],
                         }
                     )
-                    if vseverity in severity_counts:
-                        severity_counts[vseverity] += 1
+                    severity_counts[vseverity] = severity_counts.get(vseverity, 0) + 1
 
                 return {
                     "success": True,
@@ -3075,6 +2635,9 @@ class SchematicHandlersMixin:
                         "by_severity": severity_counts,
                     },
                     "violations": violations,
+                    "groups": group_violations(by_sheet),
+                    "checkedFile": str(checked),
+                    "isSubSheet": is_sub_sheet,
                 }
 
             finally:
@@ -3403,6 +2966,7 @@ class SchematicHandlersMixin:
             # utils/kicad_netlist.py).
             sheets_scanned: list = []
             netlist = None
+            pad_pins: Dict[Tuple[str, str], Tuple[str, str]] = {}
             kicad_cli = self._find_kicad_cli_static()
             if kicad_cli:
                 from utils.kicad_netlist import export_netlist
@@ -3412,6 +2976,7 @@ class SchematicHandlersMixin:
                 net_source = "kicad-cli"
                 pad_net_map = dict(netlist.pad_nets)
                 net_names = list(netlist.net_names)
+                pad_pins = netlist.pad_pins
             else:
                 net_source = "built-in"
                 warnings.append(
@@ -3495,6 +3060,10 @@ class SchematicHandlersMixin:
                 for pad in fp.Pads():
                     pad_num = pad.GetNumber()
                     key = (ref, str(pad_num))
+                    if key in pad_pins:
+                        # As KiCad's own update does; "U2.FB" can then be found by name.
+                        pad.SetPinFunction(pad_pins[key][0])
+                        pad.SetPinType(pad_pins[key][1])
                     if key in pad_net_map:
                         net_name = pad_net_map[key]
                         if nets_by_name.has_key(net_name):
@@ -3602,6 +3171,9 @@ class SchematicHandlersMixin:
                 "warnings": warnings,
                 "footprints_added": added_footprints,
                 "footprints_skipped": skipped_footprints,
+                "added_per_sheet": self._refs_per_sheet(
+                    added_footprints, netlist.components if netlist else []
+                ),
             }
 
         except SchematicLoadError as e:
@@ -4120,13 +3692,53 @@ class SchematicHandlersMixin:
             deleted.append(ref)
         return sorted(deleted), kept
 
+    @staticmethod
+    def _refs_per_sheet(added: List[Dict[str, str]], components: List[Dict[str, Any]]) -> Any:
+        sheets = {c["reference"]: str(c.get("sheetname") or "/") for c in components}
+        out: Dict[str, List[str]] = {}
+        for entry in added:
+            out.setdefault(sheets.get(entry["reference"], "/"), []).append(entry["reference"])
+        return out
+
+    @staticmethod
+    def _lay_out_new_footprints(
+        board: Any, placed_before: List[Any], new_modules: List[Tuple[str, Any]]
+    ) -> None:
+        """Lay new footprints out in rows beside the board, one block per sheet.
+
+        Right of the outline and of everything already placed, so nothing overlaps;
+        around the origin on an empty board without an outline.
+        """
+        from commands.board_layout import tidy_blocks
+
+        def box(item: Any) -> Tuple[float, float, float, float]:
+            b = item.GetBoundingBox()
+            sides = (b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom())
+            return tuple(v / 1e6 for v in sides)  # type: ignore[return-value]
+
+        try:
+            taken = [box(fp) for fp in placed_before]
+            edges = board.GetBoardEdgesBoundingBox()
+            if edges.GetWidth() > 0 and edges.GetHeight() > 0:
+                sides = (edges.GetLeft(), edges.GetTop(), edges.GetRight(), edges.GetBottom())
+                taken.append(tuple(v / 1e6 for v in sides))  # type: ignore[arg-type]
+            blocks: Dict[str, List[Any]] = {}
+            for sheet, module in new_modules:
+                blocks.setdefault(sheet, []).append((module, box(module)))
+            left = max(b[2] for b in taken) + 5.0 if taken else None
+            top = min(b[1] for b in taken) if taken else 0.0
+            for module, x, y in tidy_blocks(sorted(blocks.items()), left, top):
+                module.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.warning(f"new footprints stay at the origin: {exc}")
+
     def _add_missing_footprints_from_schematic(
         self, board: Any, schematic_path: str, components: Optional[List[Dict[str, str]]] = None
     ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
         """Add footprints to ``board`` for any schematic component not yet present.
 
-        New footprints are placed at the board origin so the user can move them
-        into position. Power/flag references (``#PWR``, ``#FLG``) are skipped —
+        New footprints are laid out beside the board, grouped by sheet
+        (`_lay_out_new_footprints`). Power/flag references (``#PWR``, ``#FLG``) are skipped —
         they have no PCB representation.
 
         Returns ``(added, skipped)``: each entry is
@@ -4168,6 +3780,8 @@ class SchematicHandlersMixin:
         # call rather than process-wide so an edited library is never served
         # stale.
         proto_cache: Dict[Tuple[str, str], Any] = {}
+        placed_before = list(board.GetFootprints())
+        new_modules: List[Tuple[str, Any]] = []
 
         for comp in components:
             ref = comp["reference"]
@@ -4259,13 +3873,14 @@ class SchematicHandlersMixin:
             # Link to the symbol the way KiCad does, so later syncs, parity
             # checks and back-annotation find it by path, not by reference.
             self._set_symbol_link(module, comp)
-            # Place at board origin; user / autoplacer can position from there.
             module.SetPosition(pcbnew.VECTOR2I(0, 0))
 
             board.Add(module)
+            new_modules.append((str(comp.get("sheetname") or "/"), module))
             existing_refs.add(ref)
             added.append({"reference": ref, "footprint": fp_str})
 
+        self._lay_out_new_footprints(board, placed_before, new_modules)
         if added:
             logger.info(f"_add_missing_footprints_from_schematic: added {len(added)} footprints")
         return added, skipped

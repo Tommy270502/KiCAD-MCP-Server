@@ -44,6 +44,7 @@ from annotations import AnnotationLoader
 from commands.schematic_handlers import SchematicHandlersMixin
 from commands.quality_handlers import QualityHandlersMixin
 from commands.schematic_net_handlers import SchematicNetHandlersMixin
+from commands.board_layout_handlers import BoardLayoutHandlersMixin
 from commands.board_ops_handlers import BoardOpsHandlersMixin
 from commands.verification_handlers import VerificationHandlersMixin
 from commands.manufacturing_handlers import ManufacturingHandlersMixin
@@ -258,6 +259,8 @@ if utils_dir not in sys.path:
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 from utils.platform_helper import PlatformHelper
+from utils.points import xy
+from utils.project_netlist import project_root
 from utils.project_settings_guard import preserve_project_settings
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -447,12 +450,15 @@ try:
     from commands.pcb_import import PcbImportCommands
     from commands.project import ProjectCommands
     from commands.routing import RoutingCommands
+    from commands import sourcing
     from commands.schematic import SchematicLoadError, SchematicManager
     from commands.schematic_batch import SchematicBatchCommands
     from commands.schematic_declutter import SchematicDeclutterCommands
     from commands.schematic_field_layout import SchematicFieldLayoutCommands
+    from commands.schematic_cleanup import clean_schematic
     from commands.schematic_hierarchy import SchematicHierarchyCommands
     from commands.schematic_lint import SchematicLintCommands
+    from commands.schematic_autowire import check_nets, unwire_nets, wire_nets
     from commands.schematic_no_connects import (
         delete_no_connect,
         list_no_connects,
@@ -496,6 +502,7 @@ class KiCADInterface(
     SchematicHandlersMixin,
     QualityHandlersMixin,
     SchematicNetHandlersMixin,
+    BoardLayoutHandlersMixin,
     BoardOpsHandlersMixin,
     VerificationHandlersMixin,
     ManufacturingHandlersMixin,
@@ -632,6 +639,9 @@ class KiCADInterface(
             "parse_ltspice_raw": self._handle_parse_ltspice_raw,
             "design_review": self._handle_design_review,
             "explain_erc": self._handle_explain_erc,
+            "lint_circuit": self._handle_lint_circuit,
+            "list_blocks": self._handle_list_blocks,
+            "place_block": self._handle_place_block,
             "explain_drc": self._handle_explain_drc,
             "audit_decoupling": self._handle_audit_decoupling,
             "audit_testpoints": self._handle_audit_testpoints,
@@ -731,6 +741,8 @@ class KiCADInterface(
             "align_components": self.component_commands.align_components,
             "check_courtyard_overlaps": self.component_commands.check_courtyard_overlaps,
             "suggest_placement": self.component_commands.suggest_placement,
+            "place_parts": self._handle_place_parts,
+            "setup_board": self._handle_setup_board,
             "duplicate_component": self.component_commands.duplicate_component,
             "set_footprint_type": self.component_commands.set_footprint_type,
             # Routing commands
@@ -805,6 +817,9 @@ class KiCADInterface(
             "find_duplicate_symbols": find_duplicate_symbols,
             "repair_flat_symbols": self.symbol_repair_commands.repair_flat_symbols,
             # Schematic hierarchy commands (sheet insertion + subsheet scaffolding)
+            "clean_schematic": clean_schematic,
+            "edit_sheet": self.hierarchy_commands.edit_sheet,
+            "sync_sheet_pins": self.hierarchy_commands.sync_sheet_pins,
             "add_hierarchical_sheet": self.hierarchy_commands.add_hierarchical_sheet,
             "remove_hierarchical_sheet": self.hierarchy_commands.remove_hierarchical_sheet,
             "set_sheet_property": self.hierarchy_commands.set_sheet_property,
@@ -837,6 +852,8 @@ class KiCADInterface(
             "get_jlcpcb_part": self._handle_get_jlcpcb_part,
             "get_jlcpcb_database_stats": self._handle_get_jlcpcb_database_stats,
             "suggest_jlcpcb_alternatives": self._handle_suggest_jlcpcb_alternatives,
+            "find_standard_values": self._handle_find_standard_values,
+            "source_schematic_parts": self._handle_source_schematic_parts,
             # Digi-Key API commands (credentials come from the environment only)
             "digikey_test_connection": digikey_test_connection,
             "digikey_search_parts": digikey_search_parts,
@@ -854,6 +871,7 @@ class KiCADInterface(
             "remove_schematic_component_property": self._handle_remove_schematic_component_property,
             "get_schematic_component": self._handle_get_schematic_component,
             "add_schematic_wire": self._handle_add_schematic_wire,
+            "batch_add_wires": self._handle_batch_add_wires,
             "add_schematic_net_label": self._handle_add_schematic_net_label,
             "add_no_connect": self._handle_add_no_connect,
             "connect_to_net": self._handle_connect_to_net,
@@ -920,6 +938,9 @@ class KiCADInterface(
             "edit_schematic_text": edit_schematic_text,
             "delete_schematic_text": delete_schematic_text,
             "list_no_connects": list_no_connects,
+            "wire_nets": wire_nets,
+            "check_nets": check_nets,
+            "unwire_nets": unwire_nets,
             "move_no_connect": move_no_connect,
             "delete_no_connect": delete_no_connect,
             "get_schematic_title_block": get_schematic_title_block,
@@ -1330,9 +1351,7 @@ class KiCADInterface(
             # KICAD_MCP_AUTO_SNAPSHOT=1: checkpoint before mutating commands and
             # optionally refuse writes while KiCad lock files are present. A
             # failed snapshot is logged and never blocks the command.
-            project_dir = safety_logic.resolve_project_dir(
-                params, getattr(self, "board", None)
-            )
+            project_dir = safety_logic.resolve_project_dir(params, getattr(self, "board", None))
             policy = safety_logic.load_policy(project_dir)
             mutating_commands = (
                 self._SCHEMATIC_MUTATING_COMMANDS
@@ -1362,6 +1381,14 @@ class KiCADInterface(
                         )
                 except Exception:  # noqa: BLE001 - safety net must never block work
                     logger.warning("Auto-snapshot before %s failed", command, exc_info=True)
+
+            # A boardPath that is not the loaded board is loaded first, for the
+            # whole interface, so every handler works on the board the caller named.
+            # Before the IPC route, which would answer for the board open in KiCad.
+            self._board_switch_note = None
+            refusal = self._load_board_named_by_params(command, params)
+            if refusal:
+                return refusal
 
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
@@ -1447,13 +1474,6 @@ class KiCADInterface(
                 logger.warning(
                     f"IPC handler not available for {command}, falling back to SWIG (deprecated)"
                 )
-
-            # A boardPath that is not the loaded board is loaded first, for the
-            # whole interface, so every handler works on the board the caller named.
-            self._board_switch_note = None
-            refusal = self._load_board_named_by_params(command, params)
-            if refusal:
-                return refusal
 
             edits_loaded_file = self._edits_loaded_board_file(command, params)
             if edits_loaded_file and self._memory_holds_unsaved_changes():
@@ -1766,6 +1786,9 @@ class KiCADInterface(
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
+        # These two save the board themselves (_board_job).
+        "place_parts",
+        "setup_board",
         "suggest_placement",
         "sync_schematic_to_board",
         "update_graphic",
@@ -1782,6 +1805,8 @@ class KiCADInterface(
     _BOARD_WRITE_CONDITIONS = {
         "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
         "suggest_placement": lambda p: bool(p.get("apply", False)),
+        "place_parts": lambda p: not bool(p.get("dryRun", False)),
+        "setup_board": lambda p: not bool(p.get("dryRun", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
     }
 
@@ -1918,6 +1943,8 @@ class KiCADInterface(
     # project's schematic is open in KiCad (_refuse_if_schematic_open). Those in
     # _SCHEMATIC_WRITE_CONDITIONS write only when their parameters ask for it.
     _SCHEMATIC_MUTATING_COMMANDS = {
+        "wire_nets",
+        "unwire_nets",
         "add_bus",
         "add_bus_entry",
         "add_hierarchical_sheet",
@@ -1929,6 +1956,7 @@ class KiCADInterface(
         "add_schematic_net_label",
         "add_schematic_text",
         "add_schematic_wire",
+        "batch_add_wires",
         "add_sheet_pin",
         "annotate_schematic",
         "autoplace_schematic_fields",
@@ -1938,8 +1966,10 @@ class KiCADInterface(
         "batch_add_no_connects",
         "batch_connect",
         "apply_pattern",
+        "place_block",
         "batch_edit_schematic_components",
         "batch_set_schematic_property_positions",
+        "clean_schematic",
         "connect_passthrough",
         "connect_to_net",
         "create_hierarchical_subsheet",
@@ -1953,6 +1983,7 @@ class KiCADInterface(
         "delete_schematic_wire",
         "edit_schematic_component",
         "edit_schematic_text",
+        "edit_sheet",
         "enrich_datasheets",
         "import_eagle_project",
         "lint_offgrid",
@@ -1975,20 +2006,29 @@ class KiCADInterface(
         "set_schematic_title_block",
         "set_sheet_property",
         "snap_to_grid",
+        "source_schematic_parts",
         "suggest_schematic_declutter",
+        "sync_sheet_pins",
         "update_symbol_from_library",
     }
 
     # Whether a call writes, read the same way and with the same defaults as
     # each handler reads its parameters.
     _SCHEMATIC_WRITE_CONDITIONS = {
+        "wire_nets": lambda p: not bool(p.get("dryRun", False)),
+        "unwire_nets": lambda p: not bool(p.get("dryRun", False)),
         "backannotate_footprints": lambda p: not bool(p.get("dryRun", False)),
+        "clean_schematic": lambda p: not bool(p.get("dryRun", False)),
         "enrich_datasheets": lambda p: not bool(p.get("dry_run", False)),
         "lint_offgrid": lambda p: bool(p.get("fix", False)),
         "lint_schematic_cosmetic": lambda p: not bool(p.get("dryRun", False)),
+        "move_schematic_component": lambda p: not bool(p.get("dryRun", False)),
+        "sync_sheet_pins": lambda p: not bool(p.get("dryRun", False)),
+        "place_block": lambda p: not bool(p.get("dryRun", False)),
         "rename_schematic_net": lambda p: not bool(p.get("dryRun", False)),
         "repair_flat_symbols": lambda p: not bool(p.get("dryRun", True))
         and str(p.get("path", "")).endswith(".kicad_sch"),
+        "source_schematic_parts": lambda p: bool(p.get("apply", False)),
         "suggest_schematic_declutter": lambda p: bool(p.get("apply", False)),
     }
 
@@ -2528,7 +2568,23 @@ class KiCADInterface(
     # was accepted and then ignored: with nothing loaded, autoroute refused with
     # "No board is loaded" even though boardPath was given, and with a different
     # board loaded it routed that board and saved it over boardPath.
-    _BOARD_PATH_COMMANDS = {"autoroute", "export_dsn", "import_ses"}
+    _BOARD_PATH_COMMANDS = {
+        "add_copper_pour",
+        "autoroute",
+        "check_courtyard_overlaps",
+        "check_placement_clearance",
+        "export_dsn",
+        "get_board_info",
+        "get_component_list",
+        "get_component_pads",
+        "import_ses",
+        "place_parts",
+        "refill_zones",
+        "replace_board_outline",
+        "route_pad_to_pad",
+        "setup_board",
+        "suggest_placement",
+    }
 
     def _load_board_named_by_params(
         self, command: str, params: Dict[str, Any]
@@ -3743,7 +3799,7 @@ class KiCADInterface(
             from commands.wire_manager import WireManager
 
             schematic_path = params.get("schematicPath")
-            position = params.get("position")
+            position = xy(params.get("position"))
             component_ref = params.get("componentRef")
             pin_number = params.get("pinNumber")
 
@@ -3767,7 +3823,7 @@ class KiCADInterface(
             elif position is None:
                 return {
                     "success": False,
-                    "message": "Provide either position [x, y] or componentRef + pinNumber",
+                    "message": "Provide either position, [x, y] or {x, y}, or componentRef + pinNumber",
                 }
 
             success = WireManager.add_no_connect(Path(schematic_path), position)
@@ -5954,6 +6010,9 @@ class KiCADInterface(
             if not Path(schematic_path).exists():
                 return {"success": False, "message": f"Schematic not found: {schematic_path}"}
 
+            # A sub-sheet exported alone has wrong nets.
+            root_path = project_root(Path(schematic_path))
+
             kicad_cli = self._find_kicad_cli_static()
             if not kicad_cli:
                 return {"success": False, "message": kicad_cli_not_found_message()}
@@ -5971,7 +6030,7 @@ class KiCADInterface(
                     "kicadxml",
                     "--output",
                     tmp_path,
-                    schematic_path,
+                    str(root_path),
                 ]
                 logger.info(f"Running: {' '.join(cmd)}")
                 result = subprocess.run(
@@ -6013,7 +6072,12 @@ class KiCADInterface(
                     nets.append({"name": net_name, "connections": connections})
 
                 logger.info(f"Generated netlist: {len(components)} components, {len(nets)} nets")
-                return {"success": True, "netlist": {"components": components, "nets": nets}}
+                return {
+                    "success": True,
+                    "netlist": {"components": components, "nets": nets},
+                    "root": str(root_path),
+                    "isSubSheet": root_path.resolve() != Path(schematic_path).resolve(),
+                }
 
             finally:
                 try:
@@ -8076,46 +8140,11 @@ print("ok")
             }
 
     def _handle_search_jlcpcb_parts(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Search JLCPCB parts database"""
-        try:
-            query = params.get("query")
-            category = params.get("category")
-            package = params.get("package")
-            library_type = params.get("library_type", "All")
-            manufacturer = params.get("manufacturer")
-            in_stock = params.get("in_stock", True)
-            limit = params.get("limit", 20)
-
-            # Adjust library_type filter
-            if library_type == "All":
-                library_type = None
-
-            parts = self.jlcpcb_parts.search_parts(
-                query=query,
-                category=category,
-                package=package,
-                library_type=library_type,
-                manufacturer=manufacturer,
-                in_stock=in_stock,
-                limit=limit,
-            )
-
-            # Add price breaks and footprints to each part
-            for part in parts:
-                if part.get("price_json"):
-                    try:
-                        part["price_breaks"] = json.loads(part["price_json"])
-                    except:
-                        part["price_breaks"] = []
-
-            return {"success": True, "parts": parts, "count": len(parts)}
-
-        except Exception as e:
-            logger.error(f"Error searching JLCPCB parts: {e}", exc_info=True)
-            return {"success": False, "message": f"Search failed: {str(e)}"}
+        """Search the local JLCPCB catalogue; the reply is in ``text``."""
+        return sourcing.search_parts(self.jlcpcb_parts, params)
 
     def _handle_get_jlcpcb_part(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Get detailed information for a specific JLCPCB part.
+        """Data of one or several JLCPCB parts.
 
         Prefers a real-time lookup via the Open Platform API (live stock + tiered
         pricing) when credentials are configured; otherwise, or if the live call
@@ -8123,47 +8152,41 @@ print("ok")
         reports which backend answered ("live-api" vs "local-db").
         """
         try:
-            lcsc_number = params.get("lcsc_number")
-            if not lcsc_number:
-                return {"success": False, "message": "Missing lcsc_number parameter"}
-
-            part = None
-            source = "local-db"
-
-            # 1) Real-time API path (only when credentials are present).
-            if self.jlcpcb_client.has_credentials():
-                try:
-                    part = self.jlcpcb_client.get_part_by_lcsc(lcsc_number)
-                    if part:
-                        source = "live-api"
-                        # The live detail response omits manufacturer; backfill it
-                        # from the local snapshot row when one is available so the
-                        # rendered "Manufacturer:" line is never blank.
-                        if not part.get("manufacturer"):
-                            local = self.jlcpcb_parts.get_part_info(lcsc_number)
-                            if local and local.get("manufacturer"):
-                                part["manufacturer"] = local["manufacturer"]
-                except Exception as api_err:
-                    logger.warning(
-                        f"Live JLCPCB lookup for {lcsc_number} failed, "
-                        f"falling back to local DB: {api_err}"
-                    )
-
-            # 2) Local snapshot fallback.
-            if not part:
-                part = self.jlcpcb_parts.get_part_info(lcsc_number)
-
-            if not part:
-                return {"success": False, "message": f"Part not found: {lcsc_number}"}
-
-            # Get suggested KiCAD footprints
-            footprints = self.jlcpcb_parts.map_package_to_footprint(part.get("package", ""))
-
-            return {"success": True, "part": part, "source": source, "footprints": footprints}
-
+            codes = sourcing.part_numbers(params)
+            if not codes:
+                return {
+                    "success": False,
+                    "message": "Missing lcsc_number parameter, e.g. "
+                    '{"lcsc_number": "C25744"} or {"lcsc_number": ["C25744", "C1525"]}',
+                }
+            found = [(code, *self._jlcpcb_part(code)) for code in codes]
+            return sourcing.parts_reply(self.jlcpcb_parts, found, params)
         except Exception as e:
             logger.error(f"Error getting JLCPCB part: {e}", exc_info=True)
             return {"success": False, "message": f"Failed to get part info: {str(e)}"}
+
+    def _jlcpcb_part(self, lcsc_number: str) -> Tuple[Optional[Dict[str, Any]], str]:
+        """One part and which backend knew it."""
+        # 1) Real-time API path (only when credentials are present).
+        if self.jlcpcb_client.has_credentials():
+            try:
+                part = self.jlcpcb_client.get_part_by_lcsc(lcsc_number)
+                if part:
+                    # The live detail response omits manufacturer; backfill it
+                    # from the local snapshot row when one is available so the
+                    # maker's name is never blank.
+                    if not part.get("manufacturer"):
+                        local = self.jlcpcb_parts.get_part_info(lcsc_number)
+                        if local and local.get("manufacturer"):
+                            part["manufacturer"] = local["manufacturer"]
+                    return part, "live-api"
+            except Exception as api_err:
+                logger.warning(
+                    f"Live JLCPCB lookup for {lcsc_number} failed, "
+                    f"falling back to local DB: {api_err}"
+                )
+        # 2) Local snapshot fallback.
+        return self.jlcpcb_parts.get_part_info(lcsc_number), "local-db"
 
     def _handle_get_jlcpcb_database_stats(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Get statistics about JLCPCB database"""
@@ -8176,45 +8199,16 @@ print("ok")
             return {"success": False, "message": f"Failed to get stats: {str(e)}"}
 
     def _handle_suggest_jlcpcb_alternatives(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Suggest alternative JLCPCB parts"""
-        try:
-            lcsc_number = params.get("lcsc_number")
-            limit = params.get("limit", 5)
+        """Parts that can replace a given one; the reply is in ``text``."""
+        return sourcing.alternatives(self.jlcpcb_parts, params)
 
-            if not lcsc_number:
-                return {"success": False, "message": "Missing lcsc_number parameter"}
+    def _handle_find_standard_values(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Divider pairs or single values that exist as Basic parts."""
+        return sourcing.find_standard_values(self.jlcpcb_parts, params)
 
-            # Get original part for price comparison
-            original_part = self.jlcpcb_parts.get_part_info(lcsc_number)
-            reference_price = None
-            if original_part and original_part.get("price_breaks"):
-                try:
-                    reference_price = float(original_part["price_breaks"][0].get("price", 0))
-                except:
-                    pass
-
-            alternatives = self.jlcpcb_parts.suggest_alternatives(lcsc_number, limit)
-
-            # Add price breaks to alternatives
-            for part in alternatives:
-                if part.get("price_json"):
-                    try:
-                        part["price_breaks"] = json.loads(part["price_json"])
-                    except:
-                        part["price_breaks"] = []
-
-            return {
-                "success": True,
-                "alternatives": alternatives,
-                "reference_price": reference_price,
-            }
-
-        except Exception as e:
-            logger.error(f"Error suggesting alternatives: {e}", exc_info=True)
-            return {
-                "success": False,
-                "message": f"Failed to suggest alternatives: {str(e)}",
-            }
+    def _handle_source_schematic_parts(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Choose a JLCPCB part for every part of a schematic, on all its sheets."""
+        return sourcing.source_schematic_parts(self, params)
 
     def _handle_enrich_datasheets(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Enrich schematic Datasheet fields from LCSC numbers"""

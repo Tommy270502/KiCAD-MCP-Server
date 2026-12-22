@@ -2817,6 +2817,30 @@ SCHEMATIC_TOOLS = [
         },
     },
     {
+        "name": "batch_add_wires",
+        "title": "Add Many Wires",
+        "description": "Draw many wires in one call, all or none. Each wire is a list of 2 or more points and works like add_schematic_wire: its ends snap to the nearest pin, label or sheet pin.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "schematicPath": {"type": "string", "description": "Path to schematic file"},
+                "wires": {
+                    "type": "array",
+                    "description": "One list of [x, y] points per wire, e.g. [[[50.8,50.8],[63.5,50.8]]]",
+                    "items": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "number"}},
+                        "minItems": 2,
+                    },
+                    "minItems": 1,
+                },
+                "snapToPins": {"type": "boolean", "default": True},
+                "snapTolerance": {"type": "number", "default": 1.0},
+            },
+            "required": ["schematicPath", "wires"],
+        },
+    },
+    {
         "name": "add_schematic_net_label",
         "title": "Add Net Label",
         "description": (

@@ -5,6 +5,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { logger } from "../logger.js";
+import {
+  boardReply,
+  componentListText,
+  componentPadsText,
+  courtyardText,
+  placementClearanceText,
+  suggestText,
+} from "./board-text.js";
 import { replaceComponentToEditComponent } from "./tool-aliases.js";
 
 // Command function type for KiCAD script calls
@@ -439,26 +447,24 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "get_component_pads",
-    "Return all pads of a PCB component with their positions, net assignments and sizes.",
+    "Pads of a part, one line each: pin, net, centre, size, drill.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       reference: z.string().describe("Reference designator of the component (e.g., 'U1')"),
       unit: z.enum(["mm", "mil", "inch"]).optional().describe("Unit for coordinates (default: mm)"),
     },
-    async ({ reference, unit }) => {
+    async ({ boardPath, reference, unit }) => {
       logger.debug(`Getting pads for component: ${reference}`);
       const result = await callKicadScript("get_component_pads", {
+        boardPath,
         reference,
         unit: unit || "mm",
       });
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, (r) => componentPadsText(r));
     },
   );
 
@@ -512,8 +518,12 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "get_component_list",
-    "Return a list of all components on the PCB, optionally filtered by layer or bounding box region. matchPadCenter also keeps a footprint when any pad centre is inside the box. includePads adds each pad's number, net, and position.",
+    "Parts on the board, one line each: reference, value, footprint, position, rotation, side; optionally filtered by layer or bounding box region. matchPadCenter also keeps a footprint when any pad centre is inside the box. includePads adds each pad's number, net, and position.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       layer: z.string().optional().describe("Filter by layer (e.g., 'F.Cu', 'B.Cu')"),
       boundingBox: z
         .object({
@@ -537,9 +547,10 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         .describe("Add each footprint's pads with number, net, and position in millimetres"),
       unit: z.enum(["mm", "mil", "inch"]).optional().describe("Unit for coordinates (default: mm)"),
     },
-    async ({ layer, boundingBox, matchPadCenter, includePads, unit }) => {
+    async ({ boardPath, layer, boundingBox, matchPadCenter, includePads, unit }) => {
       logger.debug("Getting component list");
       const result = await callKicadScript("get_component_list", {
+        boardPath,
         layer,
         boundingBox,
         matchPadCenter,
@@ -547,14 +558,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         unit: unit || "mm",
       });
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, componentListText);
     },
   );
 
@@ -618,17 +622,22 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
     "check_placement_clearance",
     "Classify placement conflicts as body overlap, courtyard overlap, keepout violation, silk/text overlap or pad clearance.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       refs: z.array(z.string()).optional().describe("Optional component reference filter"),
       margin: z.number().optional().describe("Extra bbox margin in mm for mechanical checks"),
       padClearance: z.number().optional().describe("Extra pad bbox clearance in mm"),
     },
-    async ({ refs, margin, padClearance }) => {
+    async ({ boardPath, refs, margin, padClearance }) => {
       const result = await callKicadScript("check_placement_clearance", {
+        boardPath,
         refs,
         margin,
         padClearance,
       });
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      return boardReply(result, placementClearanceText);
     },
   );
 
@@ -759,6 +768,10 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
     "check_courtyard_overlaps",
     "Detect courtyard overlaps between footprints, front and back separately and with their real shapes as KiCad's DRC does, and (optionally) flag courtyards that extend past the board outline. A part without a courtyard counts with the box around its pads and drawings (`estimated`: true). Accepts a `positions` dict of hypothetical placements so an AI can validate a proposed move_component / place_component before committing it. Returns overlap pairs with intersection extents (mm) and per-component boundary violations.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       positions: z
         .record(z.string(), z.array(z.number()).min(2).max(3))
         .optional()
@@ -797,14 +810,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         })`,
       );
       const result = await callKicadScript("check_courtyard_overlaps", args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, courtyardText);
     },
   );
 
@@ -813,8 +819,12 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "suggest_placement",
-    "Propose an optimized PCB footprint placement that shortens net length, orients parts toward their partners, and removes courtyard overlaps. Force-directed clustering pulls connected parts together (a converter's feedback divider and decoupling caps end up hugging its IC), power/high-current nets are weighted short & direct, and each part is rotated (0/90/180/270) to face neighbours so airwires stop crossing. PCB ONLY — does not touch the schematic. DRY RUN by default: returns proposals {ref:[x,y,rot]} plus a score (HPWL before/after, overlap counts) without modifying the board. Validate via check_courtyard_overlaps(positions=proposals), then re-run with apply=true before autoroute.",
+    "First placement of a board from its netlist: capacitors at their supply pins, feedback and boot parts at the converter, connectors and antennas at the edge, 0 overlaps, inside the outline. Preview by default; apply: true writes and saves. Needs an outline (setup_board). Locked parts stay. Reply: verdict, then the relations used with the distance reached; change single ones with place_parts.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe("Absolute .kicad_pcb path (default: the loaded board)"),
       refs: z
         .array(z.string())
         .optional()
@@ -823,42 +833,25 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         .array(z.string())
         .optional()
         .describe(
-          "References to hold fixed as anchors (connectors, mounting-constrained, RF, edge parts). They still pull movable parts. KiCad-locked footprints are added automatically.",
+          "Parts that must not move; they still attract others. Parts locked in KiCad are added.",
         ),
+      fixed: z.array(z.string()).optional().describe("Same as locked"),
       apply: z
         .boolean()
         .optional()
         .describe(
           "If true, move + rotate components to the proposed positions. Default false (dry run — board untouched).",
         ),
-      iterations: z.number().optional().describe("Force-directed relaxation passes (default 200)."),
-      grid_mm: z
-        .number()
-        .optional()
-        .describe("Snap proposed positions to this grid (default 0.5)."),
+      iterations: z.number().optional().describe("No effect any more, accepted for old calls"),
+      grid_mm: z.number().optional().describe("No effect any more, accepted for old calls"),
       margin_mm: z
         .number()
         .optional()
-        .describe("Extra keepout enforced between courtyards (default 0.3)."),
-      rotate: z.boolean().optional().describe("Enable pin-facing rotation (default true)."),
-      spread: z
-        .boolean()
-        .optional()
-        .describe(
-          "Enable density spreading (default true). Diffuses parts across free board area so a whole-board run stays legal (few/zero courtyard overlaps) instead of over-packing into a blob. Leave on for whole-board runs.",
-        ),
-      align: z
-        .boolean()
-        .optional()
-        .describe(
-          "Tidy the result into rows/columns (default true). Snaps near-collinear part centers onto shared row (Y) and column (X) lines so passives line up cleanly with centers aligned — like KiCad's Align Centers + Distribute. Disable for a pure shortest-wire layout.",
-        ),
-      align_tol_mm: z
-        .number()
-        .optional()
-        .describe(
-          "Max center spacing (mm) for parts to be pulled onto the same row/column line during align (default 1.5).",
-        ),
+        .describe("Gap between courtyards (default 0.3; 0 when the parts do not fit otherwise)."),
+      rotate: z.boolean().optional().describe("Turn parts (default true)."),
+      spread: z.boolean().optional().describe("No effect any more, accepted for old calls"),
+      align: z.boolean().optional().describe("No effect any more, accepted for old calls"),
+      align_tol_mm: z.number().optional().describe("No effect any more, accepted for old calls"),
       rotation_steps: z
         .array(z.number())
         .optional()
@@ -866,16 +859,12 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       power_nets: z
         .array(z.string())
         .optional()
-        .describe(
-          "Net-name fragments treated as high-current and pulled short & direct (case-insensitive). Defaults to common rails (VBAT, VBUS, VCC, 3V3, 5V, ...). Pass [] to disable.",
-        ),
-      power_weight: z.number().optional().describe("Pull multiplier for power nets (default 3.0)."),
+        .describe("Nets to keep short, by name (default: none weighted extra)."),
+      power_weight: z.number().optional().describe("Weight of power_nets (default 3)."),
       decoupling_boost: z
         .number()
         .optional()
-        .describe(
-          "Extra pull for 2-pin-passive <-> multi-pin-IC links so caps/feedback parts hug their IC (default 2.0).",
-        ),
+        .describe("No effect any more, accepted for old calls"),
       bounds: z
         .object({
           x1: z.number(),
@@ -886,7 +875,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         })
         .optional()
         .describe(
-          "SCOPED REGROUP: confine movable parts to this box (mm) — e.g. the area beside one IC. Combine with `refs` (that IC's passives) to regroup one cluster at a time; unlisted parts stay as anchors. Far more reliable than a whole-board run on a dense board. Default: whole board.",
+          "Place inside this box only, e.g. with refs to arrange one group (default: the outline).",
         ),
       board_outline: z
         .object({
@@ -902,14 +891,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
     async (args) => {
       logger.debug(`Suggesting placement (apply=${args.apply ? "true" : "false"})`);
       const result = await callKicadScript("suggest_placement", args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return boardReply(result, suggestText);
     },
   );
 

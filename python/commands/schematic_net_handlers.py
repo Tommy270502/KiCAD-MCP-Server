@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from commands import schematic_net as sn
+from utils.points import as_point
 
 logger = logging.getLogger("kicad_interface")
 
@@ -76,11 +77,9 @@ class SchematicNetHandlersMixin:
                 return error
             return sn.delete_bus(
                 path,
-                params.get("start"),
-                params.get("end"),
-                tolerance_mm=_opt_float(
-                    params, "toleranceMm", sn.DEFAULT_DELETE_TOLERANCE_MM
-                ),
+                as_point(params.get("start")),
+                as_point(params.get("end")),
+                tolerance_mm=_opt_float(params, "toleranceMm", sn.DEFAULT_DELETE_TOLERANCE_MM),
             )
         except Exception as exc:  # noqa: BLE001
             logger.error(f"delete_bus error: {exc}")

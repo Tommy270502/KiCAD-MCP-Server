@@ -1,16 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { pointSchema } from "./point.js";
 
 type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;
 
 function respond(result: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
 }
-
-const pointSchema = z.union([
-  z.object({ x: z.number(), y: z.number() }),
-  z.array(z.number()).length(2),
-]);
 
 export function registerSchematicNetTools(server: McpServer, callKicadScript: Function) {
   const call = callKicadScript as Call;
@@ -22,7 +18,10 @@ export function registerSchematicNetTools(server: McpServer, callKicadScript: Fu
       "consecutive points are rejected. File-level edit only; connectivity/ERC is not verified.",
     {
       schematicPath: z.string(),
-      points: z.array(pointSchema).min(2).describe("At least 2 points, each {x, y} or [x, y] in mm"),
+      points: z
+        .array(pointSchema)
+        .min(2)
+        .describe("At least 2 points, each {x, y} or [x, y] in mm"),
       gridMm: z.number().positive().optional().describe("Default 1.27"),
       snap: z.boolean().optional().describe("Snap points to gridMm; default true"),
     },
@@ -51,8 +50,8 @@ export function registerSchematicNetTools(server: McpServer, callKicadScript: Fu
       "toleranceMm (default 0.5). On a miss the reply lists candidate bus segments touching the points.",
     {
       schematicPath: z.string(),
-      start: z.object({ x: z.number(), y: z.number() }),
-      end: z.object({ x: z.number(), y: z.number() }),
+      start: pointSchema,
+      end: pointSchema,
       toleranceMm: z.number().positive().optional().describe("Default 0.5"),
     },
     async (args) => respond(await call("delete_bus", args)),

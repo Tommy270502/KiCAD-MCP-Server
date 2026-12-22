@@ -5,6 +5,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { reply } from "./sourcing.js";
 
 export function registerJLCPCBApiTools(server: McpServer, callKicadScript: Function) {
   // Download JLCPCB parts database
@@ -78,159 +79,46 @@ force=true to refresh.`,
   // Search JLCPCB parts
   server.tool(
     "search_jlcpcb_parts",
-    `Search JLCPCB parts catalog by specifications.
-
-Searches the local JLCPCB database (must be downloaded first with download_jlcpcb_database).
-Provides real pricing, stock info, and library type (Basic parts = free assembly).
-
-Use this to find components with exact specifications and cost optimization.
-
-For a verified, ready-to-use KiCAD footprint/symbol/3D bundle (rather than sourcing/stock data), use search_parts_registry instead.`,
+    `Find parts in the local JLCPCB catalogue. Values are read, not matched as text: 10uF = 10µF = 10u, 4k7 = 4.7k, NP0 = C0G. A voltage, current or power is a minimum, a tolerance a maximum. Best first: exact value and package, then Basic, Preferred, Extended, stock, price.
+Example: {"query": "10uF 0402 X5R 6.3V"} or {"query": "TPS54202DDC"}.
+Reply: a count, then one line per part: number, Basic/Preferred/Extended, data, package | MPN maker | stock | price. If nothing matches, the first line says which requirement was dropped and "!" marks what a part lacks. For all parts of a schematic use source_schematic_parts (one call).`,
     {
       query: z
         .string()
         .optional()
-        .describe("Free-text search (e.g., '10k resistor 0603', 'ESP32', 'STM32F103')"),
-      category: z
-        .string()
-        .optional()
-        .describe("Filter by category (e.g., 'Resistors', 'Capacitors', 'Microcontrollers')"),
-      package: z
-        .string()
-        .optional()
-        .describe("Filter by package type (e.g., '0603', 'SOT-23', 'QFN-32')"),
+        .describe(
+          "Value, package, ratings, words or part number, e.g. '100nF 0402 16V X7R', '10k 0603 1%', 'AMS1117-3.3'",
+        ),
+      category: z.string().optional().describe("Only this category, e.g. 'Schottky'"),
+      package: z.string().optional().describe("Package, e.g. '0603', 'SOT-23-6'"),
       library_type: z
         .enum(["Basic", "Extended", "Preferred", "All"])
         .optional()
         .default("All")
-        .describe("Filter by library type (Basic = free assembly at JLCPCB)"),
-      manufacturer: z.string().optional().describe("Filter by manufacturer name"),
-      in_stock: z
-        .boolean()
+        .describe("Extended parts cost a loading fee of 3 USD per number and order"),
+      manufacturer: z.string().optional().describe("Only this manufacturer"),
+      in_stock: z.boolean().optional().default(true).describe("Only parts in stock"),
+      limit: z.number().optional().default(8).describe("Number of parts listed"),
+      quantity: z
+        .number()
         .optional()
-        .default(true)
-        .describe("Only show parts with available stock"),
-      limit: z.number().optional().default(20).describe("Maximum number of results to return"),
+        .describe("Pieces to buy: also shows the price at this quantity"),
     },
-    async (args: any) => {
-      const result = await callKicadScript("search_jlcpcb_parts", args);
-      if (result.success && result.parts) {
-        if (result.parts.length === 0) {
-          return {
-            content: [
-              {
-                type: "text",
-                text:
-                  `No JLCPCB parts found matching your criteria.\n\n` +
-                  `Try broadening your search or check if the database is populated.`,
-              },
-            ],
-          };
-        }
-
-        const partsList = result.parts
-          .map((p: any) => {
-            const priceInfo =
-              p.price_breaks && p.price_breaks.length > 0
-                ? ` - $${p.price_breaks[0].price}/ea`
-                : "";
-            const stockInfo = p.stock > 0 ? ` (${p.stock} in stock)` : " (out of stock)";
-            return `${p.lcsc}: ${p.mfr_part} - ${p.description} [${p.library_type}]${priceInfo}${stockInfo}`;
-          })
-          .join("\n");
-
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `Found ${result.count} JLCPCB parts:\n\n${partsList}\n\n` +
-                `💡 Basic parts have free assembly. Extended parts charge $3 setup fee per unique part.`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text:
-              `Failed to search JLCPCB parts: ${result.message || "Unknown error"}\n\n` +
-              `Make sure you've downloaded the database first using download_jlcpcb_database.`,
-          },
-        ],
-      };
-    },
+    async (args: any) => reply(await callKicadScript("search_jlcpcb_parts", args)),
   );
 
   // Get JLCPCB part details
   server.tool(
     "get_jlcpcb_part",
-    `Get detailed information about a specific JLCPCB part by LCSC number.
-
-When JLCPCB Open Platform credentials are configured (JLCPCB_APP_ID / JLCPCB_API_KEY /
-JLCPCB_API_SECRET, e.g. in a project-root .env), this performs a REAL-TIME lookup — live
-stock, tiered pricing, parameters and library type — and falls back to the local snapshot
-database if the API call fails or no credentials are set. The response reports which backend
-answered via "source" ("live-api" vs "local-db").`,
+    `Data of one or several parts by LCSC number, e.g. {"lcsc_number": ["C25744", "C1525"]}.
+Reply: two lines per part: data, stock and price; then the KiCad footprint it fits and the loading fee. One number alone also gives all price breaks and the datasheet link. Live JLCPCB data when API credentials are set, else the local catalogue.`,
     {
-      lcsc_number: z.string().describe("LCSC part number (e.g., 'C25804', 'C2286')"),
+      lcsc_number: z
+        .union([z.string(), z.array(z.string())])
+        .describe("One LCSC number or a list, e.g. 'C25744' or ['C25744', 'C1525']"),
+      quantity: z.number().optional().describe("Pieces to buy: also shows the price at it"),
     },
-    async (args: { lcsc_number: string }) => {
-      const result = await callKicadScript("get_jlcpcb_part", args);
-      if (result.success && result.part) {
-        const p = result.part;
-        const priceTable =
-          p.price_breaks && p.price_breaks.length > 0
-            ? "\n\nPrice Breaks:\n" +
-              p.price_breaks.map((pb: any) => `  ${pb.qty}+: $${pb.price}/ea`).join("\n")
-            : "";
-
-        const footprints =
-          result.footprints && result.footprints.length > 0
-            ? "\n\nSuggested KiCAD Footprints:\n" +
-              result.footprints.map((f: string) => `  - ${f}`).join("\n")
-            : "";
-
-        const sourceLine =
-          result.source === "live-api"
-            ? `Source: JLCPCB Open Platform (real-time)\n`
-            : result.source === "local-db"
-              ? `Source: local snapshot database\n`
-              : "";
-
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `LCSC: ${p.lcsc}\n` +
-                `MFR Part: ${p.mfr_part}\n` +
-                `Manufacturer: ${p.manufacturer || "—"}\n` +
-                `Category: ${p.category} / ${p.subcategory}\n` +
-                `Package: ${p.package}\n` +
-                `Description: ${p.description}\n` +
-                `Library Type: ${p.library_type} ${p.library_type === "Basic" ? "(Free assembly!)" : ""}\n` +
-                `Stock: ${p.stock}\n` +
-                (p.datasheet ? `Datasheet: ${p.datasheet}\n` : "") +
-                sourceLine +
-                priceTable +
-                footprints,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text:
-              `Part not found: ${args.lcsc_number}\n\n` +
-              `Make sure you've downloaded the JLCPCB database first.`,
-          },
-        ],
-      };
-    },
+    async (args: any) => reply(await callKicadScript("get_jlcpcb_part", args)),
   );
 
   // Get JLCPCB database statistics
@@ -273,60 +161,13 @@ answered via "source" ("live-api" vs "local-db").`,
   // Suggest alternative parts
   server.tool(
     "suggest_jlcpcb_alternatives",
-    `Suggest alternative JLCPCB parts for a given component.
-
-Finds similar parts that may be cheaper, have more stock, or are Basic library type.
-Useful for cost optimization and finding alternatives when parts are out of stock.`,
+    `Parts that can replace a given one: same kind, value and package, ratings and tolerance at least as good, Basic first. For chips only the same part number with another ending. Example: {"lcsc_number": "C100572"}.
+Reply: the part, then one line per alternative with the saving.`,
     {
-      lcsc_number: z.string().describe("Reference LCSC part number to find alternatives for"),
-      limit: z.number().optional().default(5).describe("Maximum number of alternatives to return"),
+      lcsc_number: z.string().describe("LCSC number of the part to replace"),
+      limit: z.number().optional().default(5).describe("Number of alternatives listed"),
+      quantity: z.number().optional().describe("Pieces to buy: prices are compared at it"),
     },
-    async (args: { lcsc_number: string; limit?: number }) => {
-      const result = await callKicadScript("suggest_jlcpcb_alternatives", args);
-      if (result.success && result.alternatives) {
-        if (result.alternatives.length === 0) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `No alternatives found for ${args.lcsc_number}`,
-              },
-            ],
-          };
-        }
-
-        const altsList = result.alternatives
-          .map((p: any, i: number) => {
-            const priceInfo =
-              p.price_breaks && p.price_breaks.length > 0
-                ? ` - $${p.price_breaks[0].price}/ea`
-                : "";
-            const savings =
-              result.reference_price && p.price_breaks && p.price_breaks.length > 0
-                ? ` (${((1 - p.price_breaks[0].price / result.reference_price) * 100).toFixed(0)}% cheaper)`
-                : "";
-            return `${i + 1}. ${p.lcsc}: ${p.mfr_part} [${p.library_type}]${priceInfo}${savings}\n   ${p.description}\n   Stock: ${p.stock}`;
-          })
-          .join("\n\n");
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Alternative parts for ${args.lcsc_number}:\n\n${altsList}`,
-            },
-          ],
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Failed to find alternatives: ${result.message || "Unknown error"}`,
-          },
-        ],
-        isError: true,
-      };
-    },
+    async (args: any) => reply(await callKicadScript("suggest_jlcpcb_alternatives", args)),
   );
 }

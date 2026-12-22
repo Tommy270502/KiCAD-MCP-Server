@@ -801,6 +801,25 @@ class SymbolLibraryCommands:
                 "errorDetails": str(e),
             }
 
+    @staticmethod
+    def _library_pins(library: str, name: str, project_path: Optional[Path]) -> List[Dict]:
+        """The symbol's pins with the side of the body each leaves at rotation 0."""
+        from commands.dynamic_symbol_loader import DynamicSymbolLoader
+        from commands.symbol_pins import _parse_symbol_pins
+
+        # A library pin's angle points from its free end towards the body.
+        sides = {0: "left", 90: "bottom", 180: "right", 270: "top"}
+        pins = _parse_symbol_pins(DynamicSymbolLoader(project_path=project_path), library, name)
+        return [
+            {
+                "number": p["number"],
+                "name": p["name"],
+                "type": p["type"],
+                "side": sides.get(round(float(p.get("angle") or 0)) % 360, "left"),
+            }
+            for p in pins
+        ]
+
     def get_symbol_info(self, params: Dict) -> Dict:
         """Get information about a specific symbol"""
         try:
@@ -813,7 +832,15 @@ class SymbolLibraryCommands:
             result = self.library_manager.find_symbol(symbol_spec)
 
             if result:
-                return {"success": True, "symbol_info": asdict(result)}
+                reply = {"success": True, "symbol_info": asdict(result)}
+                try:
+                    reply["pins"] = self._library_pins(
+                        result.library, result.name, self._derive_project_path(params)
+                    )
+                except Exception as e:
+                    logger.warning(f"Pins of {symbol_spec} not read: {e}")
+                    reply["pins_error"] = str(e)
+                return reply
             else:
                 return {"success": False, "message": f"Symbol not found: {symbol_spec}"}
 

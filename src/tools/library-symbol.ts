@@ -5,6 +5,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { symbolPinLines } from "./schematic-text.js";
 
 // KiCAD's pin electrical types and graphic styles, mirroring
 // python/utils/pin_types.py (and the enums python/schemas/tool_schemas.py
@@ -241,7 +242,8 @@ Returns symbol references that can be used directly in schematics.`,
   // Get detailed information about a specific symbol
   server.tool(
     "get_symbol_info",
-    "Get detailed information about a specific symbol (global or project-scope when projectPath is supplied or a project has been opened).",
+    "One library symbol: value, description, footprint, part numbers, and all its pins with number, name, type " +
+      "and side. No list_symbol_pins needed afterwards.",
     {
       symbol: z
         .string()
@@ -252,8 +254,12 @@ Returns symbol references that can be used directly in schematics.`,
         .describe(
           "Optional: project directory or .kicad_pro/.kicad_pcb/.kicad_sch path so project-scope libraries are searched.",
         ),
+      schematicPath: z
+        .string()
+        .optional()
+        .describe("Instead of projectPath: a sheet of the project"),
     },
-    async (args: { symbol: string; projectPath?: string }) => {
+    async (args: { symbol: string; projectPath?: string; schematicPath?: string }) => {
       const result = await callKicadScript("get_symbol_info", args);
       if (result.success && result.symbol_info) {
         const info = result.symbol_info;
@@ -269,6 +275,8 @@ Returns symbol references that can be used directly in schematics.`,
           info.lib_class ? `Class: ${info.lib_class}` : "",
           info.datasheet ? `Datasheet: ${info.datasheet}` : "",
           info.sim_pins ? `Sim.Pins: ${info.sim_pins}` : "",
+          ...(result.pins ? symbolPinLines(result.pins) : []),
+          result.pins_error ? `Pins could not be read: ${result.pins_error}` : "",
         ]
           .filter((line) => line)
           .join("\n");
@@ -306,8 +314,12 @@ Returns symbol references that can be used directly in schematics.`,
         .string()
         .optional()
         .describe("Path to .kicad_sch — enables project-local sym-lib-table lookup"),
+      projectPath: z
+        .string()
+        .optional()
+        .describe("Instead of schematicPath: the project directory or .kicad_pro"),
     },
-    async (args: { symbol: string; schematicPath?: string }) => {
+    async (args: { symbol: string; schematicPath?: string; projectPath?: string }) => {
       const result = await callKicadScript("list_symbol_pins", args);
       if (result.success) {
         if (result.pins.length === 0) {

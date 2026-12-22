@@ -401,60 +401,37 @@ def test_patterns_round_trip():
     assert q.get_pattern("nope")["success"] is False
 
 
-def test_audit_bom_rows_with_lookup(tmp_path):
+def test_audit_bom_csv_against_a_catalogue(tmp_path):
+    from commands import sourcing
+    from commands.jlcpcb_parts import JLCPCBPartsManager
+
+    manager = JLCPCBPartsManager(str(tmp_path / "parts.db"))
+    manager.conn.executemany(
+        "INSERT INTO components (lcsc, mfr_part, package, library_type, description, stock, "
+        "price_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("C100", "RES10K", "0603", "Basic", "", 500, '[{"qty": 1, "price": 0.01}]'),
+            ("C200", "MCU1", "DIP-8", "Extended", "", 0, '[{"qty": 1, "price": 2.5}]'),
+        ],
+    )
+    manager.conn.commit()
     bom = tmp_path / "bom.csv"
-    with bom.open("w", newline="") as fh:
-        writer = csv.DictWriter(
-            fh, fieldnames=["Designator", "Value", "Footprint", "LCSC", "Quantity"]
-        )
-        writer.writeheader()
-        writer.writerow(
-            {
-                "Designator": "R1",
-                "Value": "10k",
-                "Footprint": "R_0603",
-                "LCSC": "C100",
-                "Quantity": "1",
-            }
-        )
-        writer.writerow(
-            {"Designator": "R1", "Value": "10k", "Footprint": "", "LCSC": "", "Quantity": "1"}
-        )
-        writer.writerow(
-            {
-                "Designator": "U1",
-                "Value": "MCU",
-                "Footprint": "DIP-8",
-                "LCSC": "C200",
-                "Quantity": "1",
-            }
-        )
-        writer.writerow(
-            {
-                "Designator": "C1",
-                "Value": "100n",
-                "Footprint": "C_0402",
-                "LCSC": "C999",
-                "Quantity": "1",
-            }
-        )
-
-    def lookup(lcsc):
-        return (
-            {
-                "C100": {"stock": 500, "library_type": "Basic", "price_breaks": [{"price": 0.01}]},
-                "C200": {"stock": 0, "library_type": "Extended", "price_breaks": [{"price": 2.50}]},
-            }[lcsc]
-            if lcsc in ("C100", "C200")
-            else None
-        )
-
-    result = q.audit_bom_rows(q.parse_bom_csv(bom)["rows"], lookup=lookup, quantity=10)
+    bom.write_text(
+        "Designator,Value,Footprint,LCSC,Quantity\n"
+        "R1,10k,R_0603_1608Metric,C100,1\n"
+        "R1,10k,,,1\n"
+        "U1,MCU,DIP-8,C200,1\n"
+        "C1,100n,C_0402_1005Metric,C999,1\n",
+        encoding="utf-8",
+    )
+    items = sourcing.bom_items(q.parse_bom_csv(bom)["rows"])
+    result = sourcing.audit_items(manager, items, 10, nets_known=False)
     kinds = {i["kind"] for i in result["issues"]}
     assert "missing_lcsc" in kinds and "missing_footprint" in kinds
     assert "out_of_stock" in kinds and "extended_part" in kinds and "lcsc_not_found" in kinds
-    assert any(i["kind"] == "duplicate_designators" for i in result["issues"])
+    assert "duplicate_designators" in kinds
     assert result["estimated_component_cost_usd"] == pytest.approx((0.01 + 2.50) * 10)
+    manager.close()
 
 
 # ---------------------------------------------------------------------------
