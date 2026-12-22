@@ -32,7 +32,8 @@ def board_text(footprints, outline=((0, 0), (40, 0), (40, 30), (0, 30)), tracks=
             pads += f' (pad "{number}" smd rect (at 0.5 0) (size 1 0.5) (layers "F.Cu" "F.Mask") (net {fp.get("net_code", 0)} "{net}"))'
         courtyard = ""
         if fp.get("courtyard"):
-            xs, ys = fp["courtyard"]
+            # Given in board mm; KiCad stores it relative to the footprint.
+            xs, ys = fp["courtyard"][0] - fp["x"], fp["courtyard"][1] - fp["y"]
             pts = f"(xy {xs} {ys}) (xy {xs + 2} {ys}) (xy {xs + 2} {ys + 2}) (xy {xs} {ys + 2})"
             courtyard = f' (fp_poly (pts {pts}) (layer "F.CrtYd") (width 0.01) (fill none))'
         parts.append(
@@ -195,9 +196,11 @@ def test_board_footprints_extracts_pads_and_courtyard(tmp_path):
         "net": "3V3",
         "type": "smd",
         "at": [0.5, 0],
+        "angle": 0.0,
         "size": [1, 0.5],
+        "layers": ["F.Cu", "F.Mask"],
     }
-    assert by_ref["U1"]["courtyard"] == [9, 9, 11, 11]
+    assert sorted(by_ref["U1"]["courtyards"]["F"]) == [[9, 9], [9, 11], [11, 9], [11, 11]]
     assert by_ref["C1"]["at"] == [11, 11]
 
 

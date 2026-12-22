@@ -610,6 +610,20 @@ def test_verify_bom_coverage_reports_missing_duplicates_and_quantity(tmp_path):
     } <= kinds
 
 
+def test_verify_bom_coverage_does_not_miss_what_the_board_leaves_out(tmp_path):
+    board = _bom_board(tmp_path, refs=("R1", "C3", "H1", "R4"))
+    text = board.read_text(encoding="utf-8")
+    for ref, attributes in (("C3", "smd dnp"), ("H1", "exclude_from_bom")):
+        name = f'(property "Reference" "{ref}"'
+        assert text.count(name) == 1
+        text = text.replace(name, f"(attr {attributes}) {name}")
+    board.write_text(text, encoding="utf-8")
+    bom = write_bom(tmp_path, [["R1", "10k", "Resistor_SMD:R_0603_1608Metric", "1", "C25804"]])
+    result = v.verify_bom_coverage(board, bom)
+    assert result["missing_from_bom"] == ["R4"]
+    assert result["left_out_on_board"] == ["C3", "H1"]
+
+
 def test_verify_bom_coverage_unreadable_bom_is_incomplete(tmp_path):
     board = _bom_board(tmp_path)
     result = v.verify_bom_coverage(board, tmp_path / "missing.csv")

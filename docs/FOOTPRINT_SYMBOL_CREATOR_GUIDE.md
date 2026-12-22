@@ -233,6 +233,9 @@ Pin positions are where the wire connects; the symbol body is drawn between them
 | `rectangles`      | array   | No       | Body rectangle(s). Typically one rectangle defining the IC body                          |
 | `polylines`       | array   | No       | Polyline graphics for custom body shapes (op-amp triangles, etc.)                        |
 | `overwrite`       | boolean | No       | Replace existing symbol with same name (default false)                                   |
+| `hidePinNames`    | boolean | No       | Do not draw the pin names (default false), when the body shows what the pins are         |
+| `hidePinNumbers`  | boolean | No       | Do not draw the pin numbers (default false)                                              |
+| `pinNameOffset`   | number  | No       | Gap in mm between a pin's inner end and its name (KiCad: 0.508); 0 puts it above the pin |
 
 #### Pin Schema
 

@@ -40,6 +40,7 @@ SAMPLE = r"""(export (version "E")
       (property (name "Sheetname") (value "Sub"))
       (property (name "Sheetfile") (value "sub.kicad_sch"))
       (property (name "exclude_from_bom"))
+      (property (name "exclude_from_pos_files"))
       (sheetpath (names "/Sub/") (tstamps "/2222/"))
       (tstamps "4444"))
     (comp (ref "R1") (value "10\"k")
@@ -76,6 +77,8 @@ def test_parse_builds_symbol_paths_fields_and_flags():
         "Datasheet": "",
     }
     assert by_ref["U2"]["exclude_from_bom"] is True and by_ref["U2"]["dnp"] is False
+    assert by_ref["U2"]["exclude_from_pos_files"] is True
+    assert by_ref["R1"]["exclude_from_pos_files"] is False
     assert (by_ref["U2"]["sheetname"], by_ref["U2"]["sheetfile"]) == ("Sub", "sub.kicad_sch")
     assert by_ref["R1"]["value"] == '10"k'  # backslash escape undone
 
@@ -205,6 +208,30 @@ def test_same_library_id_changes_nothing():
     fp = _Footprint("R1", "Resistor_SMD", "R_0603_1608Metric")
     updated, pending = _update([fp], "Resistor_SMD:R_0603_1608Metric")
     assert fp.set_fpid_calls == [] and updated == [] and pending == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("before, wanted", [(False, True), (True, False)])
+def test_leaving_a_part_out_of_position_files_follows_the_schematic(before, wanted):
+    """As KiCad 10's own update does: set when the symbol says so, cleared when not."""
+    from commands.schematic_handlers import SchematicHandlersMixin
+
+    class Footprint(_Footprint):
+        excluded = before
+
+        def IsExcludedFromPosFiles(self):
+            return self.excluded
+
+        def SetExcludedFromPosFiles(self, value):
+            self.excluded = value
+
+    fp = Footprint("R1", "R", "R_0603")
+    board = type("B", (), {"GetFootprints": lambda self: [fp]})()
+    part = {"reference": "R1", "value": "10k", "footprint": "R:R_0603"}
+    part["exclude_from_pos_files"] = wanted
+    updated, _ = SchematicHandlersMixin._update_footprints_from_symbols(board, [part])
+    assert fp.excluded is wanted
+    assert updated == [f"R1: exclude_from_pos_files {wanted}"]
 
 
 # --------------------------------------------------------------------------- #

@@ -6,6 +6,46 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Notes, no-connect marks and the title block can be edited.** New:
+  `edit_schematic_text`, `delete_schematic_text`, `list_no_connects`,
+  `move_no_connect`, `delete_no_connect`, `get_schematic_title_block` and
+  `set_schematic_title_block`. They change only the bytes they have to.
+  Until now a note that no longer fitted the design, a mark left on a moved pin
+  or an empty title block needed the KiCad editor or a text edit.
+- **`export_jlcpcb_package` writes what JLCPCB's order form takes**: a Gerber
+  zip with Excellon drill files, the CPL and the BOM with JLCPCB's own column
+  names. Parts that are not placed are left out of both lists and named with
+  the reason; missing or malformed LCSC numbers, duplicates and parts in only
+  one list are reported. Before, the drill step failed and the lists were
+  KiCad's raw ones.
+- **`edit_schematic_component` sets the part flags** `dnp`, `inBom`,
+  `onBoard`, `inPosFiles` and `excludeFromSim`, and `get_schematic_component`
+  reads them. The schematic-to-board sync carries the position-file flag too.
+- **`set_design_rules` sets the copper-to-edge limit**, for the board
+  (`copperEdgeClearance`) and per net (`edgeClearanceByNet`, written as rules to
+  the `.kicad_dru`), and exposes `holeClearance` and `holeToHoleMin`.
+- **`set_design_rules` can forbid sharp trace corners.** With `maxTraceBend: 45`
+  KiCad's DRC reports every 90° corner; without such a rule it accepts them.
+- `add_via` takes `size` and `drill`, `add_zone` takes `priority`, and
+  `create_symbol` takes `hidePinNames`, `hidePinNumbers` and `pinNameOffset`.
+- **Reference and Value are placed where they can be read.**
+  `autoplace_schematic_fields` and `batch_add_components` now share one routine
+  that sees wires, pins and their numbers, power symbols, labels, notes and other
+  parts, places every unit of a multi-unit part, justifies the text towards its
+  part, and names the parts that have no free place beside them. Hidden fields
+  stay hidden and `do_not_autoplace` is respected. `batch_add_components` also
+  takes `mirrorY`.
+- **A wire that runs over a pin without connecting it is reported.** KiCad joins
+  a pin only where a wire ends or a junction sits on it. `add_schematic_wire`,
+  `add_schematic_component` and the batch tools now name such pins; pass the pin
+  as a waypoint, or put a junction on it, to connect it.
+- **`verify_fab_package` notices an outdated package.** Given the board or the
+  schematic, it compares them with the versions the package was exported from
+  and answers REVIEW if one was changed since.
+- **Stock libraries are found from any one library folder.** With only
+  `KICAD10_FOOTPRINT_DIR` set, the symbol, 3D model and template folders next to
+  it are now used; before, not even `Device:R` was found.
+
 - **AI hardware-engineering toolkit expansion (33 new tools, 8 categories).**
   - `schematic_net`: `add_bus`, `add_bus_entry`, `delete_bus`, `list_buses`,
     `add_junction`, `rename_schematic_net` — bus/junction authoring and
@@ -121,6 +161,69 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `led_series`, `gpio_pullup`.
 
 ### Bug Fixes
+
+- **`run_erc` and `explain_erc` report the real place of a problem.** KiCad 10
+  writes ERC positions a hundred times too small into its JSON report; they are
+  now corrected, so `(1.02, 1.17)` is `(101.6, 116.84)` again.
+- **A junction on a pin in the middle of a wire is kept.** The next wire edit
+  anywhere on the sheet removed it as unneeded, which cut the connection.
+- **Names of placed symbols are on the side the library puts them**: `+3V3`
+  above its arrow and `GND` below, not mirrored top to bottom.
+- `add_schematic_wire` no longer calls an end that sits on another wire
+  floating; the reply says `joinsWire` instead.
+- **`design_review`, `audit_sync`, `audit_silkscreen` and
+  `verify_netlist_consistency` no longer report what is normal.** Supply symbols
+  counted as parts missing on the board, the parts of sub-sheets as missing in
+  the schematic, tooling holes as parts too many, hidden names as printed on a
+  pad, and a turned part's pads were looked for in the wrong place. Every design
+  got REVIEW; on KiCad's seven demo projects 251 supply symbols and 441 parts
+  were reported by mistake; the one difference left is real.
+- **Overlapping courtyards are the ones KiCad finds.** `score_placement` saw no
+  courtyard at all, because it only read one of the five ways to draw one, and
+  `check_courtyard_overlaps` compared upright boxes across both board sides. On
+  the same seven boards KiCad reports 58 overlaps: the first tool found none, the
+  second those and 1338 others. Both find all 58 now; what remains besides them
+  is parts without a courtyard (marked `estimated`) and, in `score_placement`,
+  parts in the notch of another one (7).
+- **`get_net_connections` finds a net by the name KiCad gives it** (`/VOUT`,
+  `/Sheet/EN`, `Net-(D1-A)`), and a net that does not exist is an error with
+  similar names. Both used to be an empty list that read as "nothing connected".
+- **A library or part made a moment ago is found.** After `create_symbol`,
+  `create_footprint` or registering a library, lookups answered "not found"
+  until the server was restarted or another project was opened.
+- **`import_svg_logo` keeps holes open.** The inside of a ring or of a letter
+  was filled in, so a logo lost its shape. A shape drawn only as a line used to
+  come in as a solid area; it is now left out with a warning.
+- **`check_schematic_legibility` measures texts on KiCad's own drawing** of the
+  sheet instead of estimating their width, so it neither misses nor invents
+  overlaps with an outline font, and it no longer reports a text next to its
+  own label's corner, line breaks or an op-amp's `+` and `-`.
+- **`check_pin_map` works with KiCad 10.** It asked `kicad-cli` for a netlist
+  format that is gone and always answered `INCOMPLETE`. Pads without a number,
+  such as mounting holes, no longer count as unconnected.
+- **`verify_fab_package` and `verify_bom_coverage` accept correct packages.** A
+  drill file without holes on a board without such holes, and parts left out on
+  purpose (DNP, excluded from the BOM or position files), were reported as
+  errors.
+- **`add_schematic_text` with `justify: "center"` wrote a sheet KiCad could not
+  open.**
+- **`set_footprint_type` no longer needs `type`** to change only an exclude or
+  DNP flag; the type stays as it is.
+- **Every board edit that reports success is in the board file.**
+  `add_gnd_stitching_vias`, `align_components`, `copy_routing_pattern`,
+  `duplicate_component`, `place_component_array`, `route_differential_pair`,
+  `set_board_size`, `set_design_rules` and `suggest_placement` changed only the
+  board in memory, while `is_dirty` said nothing was unsaved; DRC and the exports
+  then worked on a file without the change. They are auto-saved now.
+- **Tools that edit the board file no longer block the ones that follow.** After
+  `route_polyline`, `ripup_net`, `resize_net_traces`, `remove_zone`,
+  `add_fiducials`, `mirror_back_side_text`, `auto_place_footprint_texts`,
+  `hierarchical_place` or `import_svg_logo`, every later edit answered success,
+  was not saved and warned about a foreign change. The open board now follows the file. While it
+  holds unsaved changes, these tools refuse instead.
+- **`route_polyline`, `ripup_net` and `resize_net_traces` work on KiCad 10
+  boards.** They looked nets up in the numbered net table, which KiCad 10 no
+  longer writes, and answered `Unknown net` for every net.
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and

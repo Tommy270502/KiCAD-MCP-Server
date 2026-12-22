@@ -257,13 +257,14 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "set_footprint_type",
-    "Set the placement type (through_hole / smd / unspecified) and optional exclusion flags on a placed PCB footprint. The placement type controls whether the footprint is included in pick-and-place (.pos) output files. Use exclude_from_pos_files to suppress a footprint from .pos exports without changing its type.",
+    "Set the placement type (through_hole / smd / unspecified) and/or the exclusion flags of a placed PCB footprint; what you leave out keeps its current setting. The placement type controls whether the footprint is included in pick-and-place (.pos) output files. Use exclude_from_pos_files to suppress a footprint from .pos exports without changing its type.",
     {
       reference: z.string().describe("Reference designator of the footprint (e.g. 'R1', 'U3')"),
       type: z
         .enum(["smd", "through_hole", "unspecified"])
+        .optional()
         .describe(
-          "Placement type: 'smd' for surface-mount, 'through_hole' for PTH components, 'unspecified' to clear both bits (e.g. for board-only or mechanically-placed items)",
+          "Placement type (omit to keep it): 'smd' for surface-mount, 'through_hole' for PTH components, 'unspecified' to clear both bits (e.g. for board-only or mechanically-placed items)",
         ),
       exclude_from_pos_files: z
         .boolean()
@@ -285,7 +286,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         ),
     },
     async ({ reference, type, exclude_from_pos_files, exclude_from_bom, not_in_schematic }) => {
-      logger.debug(`Setting footprint type for: ${reference} -> ${type}`);
+      logger.debug(`Setting footprint type for: ${reference} -> ${type ?? "(unchanged)"}`);
       const result = await callKicadScript("set_footprint_type", {
         reference,
         type,
@@ -756,7 +757,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "check_courtyard_overlaps",
-    "Detect courtyard overlaps between footprints and (optionally) flag courtyards that extend past the board outline. Accepts a `positions` dict of hypothetical placements so an AI can validate a proposed move_component / place_component before committing it. Returns overlap pairs with intersection extents (mm) and per-component boundary violations.",
+    "Detect courtyard overlaps between footprints, front and back separately and with their real shapes as KiCad's DRC does, and (optionally) flag courtyards that extend past the board outline. A part without a courtyard counts with the box around its pads and drawings (`estimated`: true). Accepts a `positions` dict of hypothetical placements so an AI can validate a proposed move_component / place_component before committing it. Returns overlap pairs with intersection extents (mm) and per-component boundary violations.",
     {
       positions: z
         .record(z.string(), z.array(z.number()).min(2).max(3))

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import sexpdata
+from utils.sheet_tree import sheet_chains, sheet_tree
 
 POWER_NET_RE = re.compile(
     r"^(\+?\d+V\d*|VCC|VDD|VBAT|VIN|VOUT|\+3V3|\+5V|\+12V|3V3|5V|12V|GND|DGND|AGND)$", re.IGNORECASE
@@ -120,33 +121,72 @@ def top_level(node: Any, name: str) -> List[Any]:
 # ---------------------------------------------------------------------------
 
 
-def _courtyard_bbox(footprint: Any) -> Optional[List[float]]:
-    boxes: List[List[float]] = []
-    for poly in children(footprint, "fp_poly"):
-        if str(atom(poly, "layer", 1) or "") not in ("F.CrtYd", "B.CrtYd"):
-            continue
-        pts = []
-        for xy in children(child(poly, "pts") or [], "xy"):
-            if len(xy) >= 3 and _num(xy[1]) is not None and _num(xy[2]) is not None:
-                px, py = float(xy[1]), float(xy[2])
-                pts.append((px, py))
-        if pts:
-            boxes.append(
-                [
-                    min(p[0] for p in pts),
-                    min(p[1] for p in pts),
-                    max(p[0] for p in pts),
-                    max(p[1] for p in pts),
+def _on_board(origin: List[float], at: List[float]) -> List[float]:
+    """The board position of a point given relative to a footprint placed at *origin*."""
+    angle = math.radians(origin[2] if len(origin) > 2 else 0.0)
+    cos, sin = math.cos(angle), math.sin(angle)
+    return [origin[0] + at[0] * cos + at[1] * sin, origin[1] - at[0] * sin + at[1] * cos]
+
+
+def _hull(points: List[List[float]]) -> List[List[float]]:
+    """The convex outline around *points* (Andrew's monotone chain)."""
+
+    def half(ordered: List[List[float]]) -> List[List[float]]:
+        chain: List[List[float]] = []
+        for x, y in ordered:
+            while len(chain) > 1:
+                (x1, y1), (x2, y2) = chain[-2:]
+                if (x2 - x1) * (y - y1) > (y2 - y1) * (x - x1):
+                    break
+                chain.pop()
+            chain.append([x, y])
+        return chain[:-1]
+
+    ordered = sorted(points)
+    return half(ordered) + half(ordered[::-1])
+
+
+def _courtyards(footprint: Any) -> Dict[str, List[List[float]]]:
+    """Per board side ("F", "B") the convex outline of a part's courtyard, in board mm."""
+    origin = coords(footprint, "at")
+    points: Dict[str, List[List[float]]] = {}
+    for kind in ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc"):
+        for shape in children(footprint, kind):
+            layer = str(atom(shape, "layer", 1) or "")
+            if not origin or layer not in ("F.CrtYd", "B.CrtYd"):
+                continue
+            found = [coords(shape, name) for name in ("start", "mid", "end", "center")]
+            start, mid, end, center = found
+            if kind == "fp_poly":
+                pts = [xy[1:3] for xy in children(child(shape, "pts") or [], "xy")]
+                local = [[float(x), float(y)] for x, y in pts]
+            elif kind == "fp_circle" and center and end:
+                radius = math.hypot(end[0] - center[0], end[1] - center[1])
+                turns = [math.tau * n / 24 for n in range(24)]
+                local = [
+                    [center[0] + radius * math.cos(t), center[1] + radius * math.sin(t)]
+                    for t in turns
                 ]
-            )
-    if not boxes:
-        return None
-    return [
-        min(b[0] for b in boxes),
-        min(b[1] for b in boxes),
-        max(b[2] for b in boxes),
-        max(b[3] for b in boxes),
-    ]
+            elif kind == "fp_rect" and start and end:
+                local = [start, [end[0], start[1]], end, [start[0], end[1]]]
+            else:
+                local = [point for point in (start, mid, end) if point]
+            points.setdefault(layer[0], []).extend(_on_board(origin, point) for point in local)
+    return {side: _hull(found) for side, found in points.items() if len(found) > 2}
+
+
+def _outlines_overlap(a: List[List[float]], b: List[List[float]]) -> bool:
+    """Do two convex outlines share an area? Touching (within 1 um) is no overlap."""
+    for outline in (a, b):
+        for (x1, y1), (x2, y2) in zip(outline, outline[1:] + outline[:1]):
+            length = math.hypot(x2 - x1, y2 - y1)
+            if not length:
+                continue
+            nx, ny = (y2 - y1) / length, (x1 - x2) / length
+            on_a, on_b = ([nx * x + ny * y for x, y in points] for points in (a, b))
+            if max(on_a) <= min(on_b) + 0.001 or max(on_b) <= min(on_a) + 0.001:
+                return False
+    return True
 
 
 def board_footprints(board: Any) -> List[Dict[str, Any]]:
@@ -170,7 +210,10 @@ def board_footprints(board: Any) -> List[Dict[str, Any]]:
                     "type": str(pad[2]) if len(pad) > 2 else "",
                     # Pad (at) is relative to the footprint origin; size is [w, h] mm.
                     "at": at[:2] if at else None,
+                    # As stored: the footprint's own angle is included.
+                    "angle": at[2] if at and len(at) > 2 else 0.0,
                     "size": size,
+                    "layers": [str(layer) for layer in (child(pad, "layers") or [])[1:]],
                 }
             )
         out.append(
@@ -180,8 +223,10 @@ def board_footprints(board: Any) -> List[Dict[str, Any]]:
                 "lib_id": str(fp[1]),
                 "at": coords(fp, "at"),
                 "layer": str(atom(fp, "layer", 1) or ""),
+                # smd, through_hole, dnp, exclude_from_bom, exclude_from_pos_files, ...
+                "attributes": [str(a) for a in (child(fp, "attr") or [])[1:]],
                 "pads": pads,
-                "courtyard": _courtyard_bbox(fp),
+                "courtyards": _courtyards(fp),
             }
         )
     return out
@@ -281,46 +326,40 @@ def board_zones(board: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def board_silk_texts(board: Any) -> List[Dict[str, Any]]:
-    """Silkscreen text positions in absolute mm.
+def _is_hidden(text: Any) -> bool:
+    """KiCad 8 and later write (hide yes), older files a bare hide."""
+    flag = child(text, "hide")
+    if flag is not None:
+        return len(flag) < 2 or str(flag[1]) != "no"
+    return any(isinstance(item, sexpdata.Symbol) and str(item) == "hide" for item in text[1:])
 
-    Covers ``fp_text`` elements and Reference/Value properties placed on a
-    ``*.SilkS`` layer. Pad positions are relative to the footprint origin,
-    so the footprint ``(at)`` is added. Rotation is ignored (conservative:
-    a rotated text can only be flagged at its anchor point).
+
+def board_silk_texts(board: Any) -> List[Dict[str, Any]]:
+    """Positions of the visible silkscreen texts of all parts, in absolute mm.
+
+    Covers ``fp_text`` elements and the properties (Reference, Value, ...) placed
+    on a ``*.SilkS`` layer.
     """
     out = []
     for fp in top_level(board, "footprint"):
-        if len(fp) < 2:
-            continue
         origin = coords(fp, "at")
-        if not origin:
+        if len(fp) < 2 or not origin:
             continue
         reference = prop(fp, "Reference") or ""
-        for text in children(fp, "fp_text"):
-            layer = str(atom(text, "layer", 1) or "")
-            at = coords(text, "at")
-            if layer.endswith("SilkS") and at:
+        for kind, value in (("fp_text", 1), ("property", 2)):
+            for text in children(fp, kind):
+                layer = str(atom(text, "layer", 1) or "")
+                at = coords(text, "at")
+                if not layer.endswith("SilkS") or not at or len(text) <= value or _is_hidden(text):
+                    continue
+                name = str(text[value])
                 out.append(
                     {
-                        "text": str(text[1]) if len(text) > 1 else "",
+                        "text": reference if name == "${REFERENCE}" else name,
                         "layer": layer,
-                        "kind": "fp_text",
+                        "kind": kind,
                         "reference": reference,
-                        "at": [origin[0] + at[0], origin[1] + at[1]],
-                    }
-                )
-        for p in children(fp, "property"):
-            layer = str(atom(p, "layer", 1) or "")
-            at = coords(p, "at")
-            if layer.endswith("SilkS") and at and len(p) >= 3:
-                out.append(
-                    {
-                        "text": str(p[2]),
-                        "layer": layer,
-                        "kind": "property",
-                        "reference": reference,
-                        "at": [origin[0] + at[0], origin[1] + at[1]],
+                        "at": _on_board(origin, at),
                     }
                 )
     return out
@@ -341,6 +380,33 @@ def schematic_components(sch: Any) -> List[Dict[str, Any]]:
                 "at": coords(sym, "at"),
             }
         )
+    return out
+
+
+def project_parts(schematic_path: Path) -> List[Dict[str, Any]]:
+    """The parts of a schematic with all its sub-sheets, as the board should have them.
+
+    A sheet used twice gives its parts twice, each with the reference it has there.
+    Supply symbols and parts marked as not on the board are left out.
+    """
+    root = Path(schematic_path)
+    out = []
+    for sheet in sheet_tree(root):
+        paths = ["/" + "/".join(chain) for chain in sheet_chains(root, sheet)] or [""]
+        for symbol in top_level(parse_sexp(sheet), "symbol"):
+            if str(atom(symbol, "on_board", 1) or "yes") == "no":
+                continue
+            names = {
+                str(use[1]): str(atom(use, "reference", 1) or "")
+                for project in children(child(symbol, "instances") or [], "project")
+                for use in children(project, "path")
+                if len(use) > 1
+            }
+            for part in schematic_components([None, symbol]):
+                for path in paths:
+                    reference = names.get(path) or part["reference"]
+                    if reference and not reference.startswith("#"):
+                        out.append({**part, "reference": reference})
     return out
 
 
@@ -443,10 +509,6 @@ def _bbox_contains(outer: List[float], point: List[float]) -> bool:
     return outer[0] <= point[0] <= outer[2] and outer[1] <= point[1] <= outer[3]
 
 
-def _bboxes_overlap(a: List[float], b: List[float]) -> bool:
-    return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
-
-
 def score_placement(board_path: Path) -> Dict[str, Any]:
     board = parse_sexp(board_path)
     fps = board_footprints(board)
@@ -473,15 +535,16 @@ def score_placement(board_path: Path) -> Dict[str, Any]:
                     [fp["reference"]],
                 )
 
-    with_courtyard = [fp for fp in fps if fp["courtyard"]]
+    with_courtyard = [fp for fp in fps if fp["courtyards"]]
     for i, a in enumerate(with_courtyard):
         for b in with_courtyard[i + 1 :]:
-            if _bboxes_overlap(a["courtyard"], b["courtyard"]):
+            sides = set(a["courtyards"]) & set(b["courtyards"])
+            if any(_outlines_overlap(a["courtyards"][s], b["courtyards"][s]) for s in sides):
                 deduct(
                     6,
                     "courtyard_overlap",
-                    f"Courtyard bounding boxes overlap: {a['reference']} and {b['reference']} "
-                    "(bounding-box approximation, not exact polygon test).",
+                    f"Courtyards overlap: {a['reference']} and {b['reference']} "
+                    "(measured with the convex outline of each courtyard).",
                     [a["reference"], b["reference"]],
                 )
 
@@ -525,7 +588,8 @@ def score_placement(board_path: Path) -> Dict[str, Any]:
             "footprints": len(fps),
             "with_courtyard": len(with_courtyard),
             "outline_found": outline["found"],
-            "note": "Courtyard and decoupling checks are bounding-box / proximity heuristics, not exact geometry.",
+            "note": "Courtyards are compared by their convex outlines, decoupling by the "
+            "distance between part origins; DRC remains the authoritative check.",
         },
     }
 
@@ -536,10 +600,11 @@ def score_placement(board_path: Path) -> Dict[str, Any]:
 
 
 def audit_sync(schematic_path: Path, board_path: Path) -> Dict[str, Any]:
-    sch = schematic_components(parse_sexp(schematic_path))
     board = board_footprints(parse_sexp(board_path))
-    sch_by_ref = {c["reference"]: c for c in sch if c["reference"]}
+    sch_by_ref = {part["reference"]: part for part in project_parts(schematic_path)}
     board_by_ref = {fp["reference"]: fp for fp in board if fp["reference"]}
+    # Tooling holes, logos: the board says itself that the schematic does not have them.
+    board_only = {ref for ref, fp in board_by_ref.items() if "board_only" in fp["attributes"]}
     mismatch, unplaced = [], []
     for ref, comp in sch_by_ref.items():
         fp = board_by_ref.get(ref)
@@ -558,7 +623,7 @@ def audit_sync(schematic_path: Path, board_path: Path) -> Dict[str, Any]:
     return {
         "success": True,
         "only_in_schematic": sorted(set(sch_by_ref) - set(board_by_ref)),
-        "only_on_board": sorted(set(board_by_ref) - set(sch_by_ref)),
+        "only_on_board": sorted(set(board_by_ref) - set(sch_by_ref) - board_only),
         "footprint_mismatches": mismatch,
         "unplaced_on_board": sorted(unplaced),
         "coverage": {
@@ -1655,10 +1720,14 @@ def audit_silkscreen(board_path: Path, clearance_mm: float = 0.25) -> Dict[str, 
             for pad in fp["pads"]:
                 if not pad["at"] or not pad["size"]:
                     continue
-                cx, cy = fp["at"][0] + pad["at"][0], fp["at"][1] + pad["at"][1]
+                if not {f"{text['layer'][0]}.Cu", "*.Cu"} & set(pad["layers"]):
+                    continue
+                cx, cy = _on_board(fp["at"], pad["at"])
+                turn = [0.0, 0.0, -pad["angle"]]
+                dx, dy = _on_board(turn, [text["at"][0] - cx, text["at"][1] - cy])
                 hw = pad["size"][0] / 2 + clearance_mm
                 hh = pad["size"][1] / 2 + clearance_mm
-                if abs(text["at"][0] - cx) <= hw and abs(text["at"][1] - cy) <= hh:
+                if abs(dx) <= hw and abs(dy) <= hh:
                     issues.append(
                         {
                             "kind": "silk_text_on_pad",
@@ -1680,8 +1749,8 @@ def audit_silkscreen(board_path: Path, clearance_mm: float = 0.25) -> Dict[str, 
         "coverage": {
             "silk_texts_checked": len(texts),
             "clearance_mm": clearance_mm,
-            "note": "Anchor-point test only (rotation ignored); DRC silkscreen "
-            "clearance remains the authoritative check.",
+            "note": "Tests the anchor point of each visible text, not its extent; DRC "
+            "silkscreen clearance remains the authoritative check.",
         },
     }
 

@@ -19,6 +19,7 @@ import { registerRoutingTools } from "./tools/routing.js";
 import { registerDesignRuleTools } from "./tools/design-rules.js";
 import { registerExportTools } from "./tools/export.js";
 import { registerSchematicTools } from "./tools/schematic.js";
+import { registerSchematicSheetTools } from "./tools/schematic-sheet.js";
 import { registerLibraryTools } from "./tools/library.js";
 import { registerSymbolLibraryTools } from "./tools/library-symbol.js";
 import { registerSchematicHierarchyTools } from "./tools/schematic-hierarchy.js";
@@ -406,6 +407,7 @@ export class KiCADMcpServer {
     registerDesignRuleTools(this.server, this.callKicadScript.bind(this));
     registerExportTools(this.server, this.callKicadScript.bind(this));
     registerSchematicTools(this.server, this.callKicadScript.bind(this));
+    registerSchematicSheetTools(this.server, this.callKicadScript.bind(this));
     registerLibraryTools(this.server, this.callKicadScript.bind(this));
     registerSymbolLibraryTools(this.server, this.callKicadScript.bind(this));
     registerSchematicHierarchyTools(this.server, this.callKicadScript.bind(this));

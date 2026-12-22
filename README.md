@@ -54,13 +54,13 @@ The [Model Context Protocol](https://modelcontextprotocol.io/) is an open standa
 
 **Key Capabilities:**
 
-- 329 tools registered, every one of them indexed for keyword discovery
-- 329 tools across 30 categories with JSON Schema validation
+- 336 tools registered, every one of them indexed for keyword discovery
+- 336 tools across 30 categories with JSON Schema validation
 - Keyword tool discovery via `search_tools` / `get_category_tools`
 - Optional toolboxes: start with a 37-tool core and open the rest by category,
   to save context and stay under client tool limits
 - 23 dynamic resources exposing project state
-- Complete schematic workflow with 71 tools (authoring incl. buses/junctions/net rename, batch edits, hierarchy, layout) and dynamic symbol loading (~10,000 symbols)
+- Complete schematic workflow with 78 tools (authoring incl. buses/junctions/net rename, batch edits, hierarchy, layout, notes and title block) and dynamic symbol loading (~10,000 symbols)
 - Verification and DFM audits: schematic↔board netlist consistency, fab-rule checks, trace current capacity, BOM coverage, stackup/library/board-structure validation
 - Manufacturing output: fab bundle export with manifest hashes, package verification, assembly drawings
 - Saved-board layout maintenance and remediation: net rip-up/resize, zone removal, polyline routing, fiducials, back-text mirroring, silkscreen text placement
@@ -1065,7 +1065,7 @@ Complete schematic workflow with dynamic symbol loading (~10,000 symbols) and in
 
 - `add_schematic_wire` - Create wire between points
 - `delete_schematic_wire` - Remove wire segment
-- `add_no_connect` - Mark a pin as deliberately unconnected
+- `add_no_connect` / `list_no_connects` / `move_no_connect` / `delete_no_connect` - Mark pins as deliberately unconnected
 - `add_schematic_net_label` - Add net labels (VCC, GND, signals)
 - `delete_schematic_net_label` - Remove net label
 - `connect_to_net` - Connect pin to named net
@@ -1085,12 +1085,14 @@ Complete schematic workflow with dynamic symbol loading (~10,000 symbols) and in
 - `backannotate_footprints` - Copy footprint choices from the board back to the schematic
 - `create_board_from_schematic` - Create a board populated from the schematic
 
-**Batch, Hierarchy and Layout (19 more tools):**
+**Batch, Hierarchy, Layout and Notes (26 more tools):**
 
 - `batch_add_components` / `batch_edit_schematic_components` / `batch_connect` - Bulk authoring
 - `add_hierarchical_sheet` / `create_hierarchical_subsheet` - Multi-sheet designs
 - `autoplace_schematic_fields` / `lint_schematic_cosmetic` - Tidy field placement
 - `lint_offgrid` / `snap_to_grid` - Find and fix off-grid coordinates
+- `edit_schematic_text` / `delete_schematic_text` - Keep notes in step with the design
+- `get_schematic_title_block` / `set_schematic_title_block` - Title, date, revision, company, comments
 
 See [Schematic Tools Reference](docs/SCHEMATIC_TOOLS_REFERENCE.md) for details and examples.
 

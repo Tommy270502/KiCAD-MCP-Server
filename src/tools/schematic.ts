@@ -124,7 +124,10 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
           content: [
             {
               type: "text",
-              text: `Successfully added ${placed} (${args.symbol}) to schematic`,
+              text: [
+                `Successfully added ${placed} (${args.symbol}) to schematic`,
+                ...(result.warnings ?? []).map((w: string) => `Warning: ${w}`),
+              ].join("\n"),
             },
           ],
         };
@@ -220,6 +223,9 @@ To remove a footprint from a PCB, use delete_component instead.`,
 
 Use this tool to:
   • assign or update the footprint, value, or reference designator,
+  • leave a part out: \`dnp\` (do not populate), \`inBom\`, \`inPosFiles\`, \`onBoard\`,
+    or \`excludeFromSim\`. Never write "DNP" as the value: these flags are what KiCad's
+    BOM, position files and board follow (run sync_schematic_to_board afterwards),
   • reposition field labels (Reference / Value text),
   • add, update, or remove ARBITRARY CUSTOM PROPERTIES used by BOM and sourcing
     workflows: MPN, Manufacturer, Manufacturer_PN, Distributor, DigiKey, DigiKey_PN,
@@ -231,7 +237,7 @@ default to hidden so they do not clutter the schematic canvas.
 
 Multiple updates can be batched in a single call: pass any combination of
 \`footprint\`, \`value\`, \`newReference\`, \`fieldPositions\`, \`properties\`,
-and \`removeProperties\` together.
+\`removeProperties\`, and the flags together.
 
 This is more efficient than delete + re-add because it preserves the component's
 position and UUID. Operates on .kicad_sch files only — to modify a PCB footprint
@@ -309,6 +315,20 @@ use edit_component instead.`,
             "Reference, Value, Footprint, and Datasheet cannot be removed (clear them by setting " +
             'value to "" instead). Example: ["OldMPN", "Distributor_PN"]',
         ),
+      dnp: z
+        .boolean()
+        .optional()
+        .describe("true = do not populate: the part stays in the design but nobody fits it"),
+      inBom: z.boolean().optional().describe("false = leave the part out of the parts list"),
+      onBoard: z.boolean().optional().describe("false = the part gets no footprint on the board"),
+      inPosFiles: z
+        .boolean()
+        .optional()
+        .describe(
+          "false = leave the part out of the pick-and-place files (KiCad 10 sheets), " +
+            "e.g. an antenna drawn as copper",
+        ),
+      excludeFromSim: z.boolean().optional().describe("true = the simulator ignores the part"),
     },
     async (args: {
       schematicPath: string;
@@ -333,6 +353,11 @@ use edit_component instead.`,
           }
       >;
       removeProperties?: string[];
+      dnp?: boolean;
+      inBom?: boolean;
+      onBoard?: boolean;
+      inPosFiles?: boolean;
+      excludeFromSim?: boolean;
     }) => {
       // Normalise array-form justify (["left", "top"]) to the space-separated
       // string form ("left top") that the Python backend expects.
@@ -360,6 +385,8 @@ use edit_component instead.`,
           summaryParts.push(`updated=${Object.keys(updated.propertiesUpdated).join(",")}`);
         if (updated.propertiesRemoved)
           summaryParts.push(`removed=${updated.propertiesRemoved.join(",")}`);
+        for (const [flag, value] of Object.entries(updated.flags ?? {}))
+          summaryParts.push(`${flag}=${value}`);
         return {
           content: [
             {
@@ -529,7 +556,8 @@ edit_schematic_component and set its value to an empty string.`,
     "Get full component info from a schematic: position, every field's value, and each field's " +
       "label position (at x/y/angle). Returns ALL properties — both built-in fields " +
       "(Reference, Value, Footprint, Datasheet) and any custom BOM/sourcing properties present " +
-      "on the symbol (MPN, Manufacturer, DigiKey_PN, LCSC, Voltage, Tolerance, Dielectric, etc.). " +
+      "on the symbol (MPN, Manufacturer, DigiKey_PN, LCSC, Voltage, Tolerance, Dielectric, etc.) " +
+      "and the part's flags (do not populate, in BOM, on board, in position files, simulation). " +
       "Use this before edit_schematic_component / set_schematic_component_property to inspect " +
       "what is currently set, or to plan a label repositioning.",
     {
@@ -546,11 +574,13 @@ edit_schematic_component and set its value to an empty string.`,
           ([name, f]: [string, any]) =>
             `  ${name}: "${f.value}" @ (${f.x}, ${f.y}, angle=${f.angle}°)`,
         );
+        const flags = Object.entries(result.flags ?? {}).map(([name, on]) => `${name}=${on}`);
+        const flagLine = flags.length > 0 ? `\nFlags: ${flags.join(", ")}` : "";
         return {
           content: [
             {
               type: "text",
-              text: `Component ${result.reference} at ${pos}\nFields:\n${fieldLines.join("\n")}`,
+              text: `Component ${result.reference} at ${pos}\nFields:\n${fieldLines.join("\n")}${flagLine}`,
             },
           ],
         };
@@ -570,7 +600,7 @@ edit_schematic_component and set its value to an empty string.`,
   // Draw wire between coordinate waypoints with optional pin snapping
   server.tool(
     "add_schematic_wire",
-    "Draws a wire on the schematic between two or more coordinate points. Always call get_schematic_pin_locations first to get the approximate pin coordinates, then pass them as the first and last waypoints. snapToPins (on by default) will correct any float imprecision by snapping endpoints to the exact nearest pin coordinate. To route around components, add intermediate waypoints between the start and end: e.g. [[x1,y1], [xMid,y1], [xMid,y2], [x2,y2]] routes horizontally then vertically. Intermediate waypoints are never snapped. The response says, for the start and end points, whether they snapped and how far the nearest pin is, and warns when an endpoint is outside snapTolerance of every pin: such a wire is floating.",
+    "Draws a wire on the schematic between two or more coordinate points. Always call get_schematic_pin_locations first to get the approximate pin coordinates, then pass them as the first and last waypoints. snapToPins (on by default) will correct any float imprecision by snapping endpoints to the exact nearest pin coordinate. To route around components, add intermediate waypoints between the start and end: e.g. [[x1,y1], [xMid,y1], [xMid,y2], [x2,y2]] routes horizontally then vertically. Intermediate waypoints are never snapped. A pin on the way is connected only when its exact position is one of the waypoints (e.g. a supply line through several pins: [[x1,y], [xPin,y], [x2,y]]); a wire drawn straight over a pin leaves it open, and the response names such pins. The response also says, for the start and end points, whether they snapped to a pin or join another wire, and warns when an endpoint does neither: such a wire is floating.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       waypoints: z
@@ -783,7 +813,7 @@ edit_schematic_component and set its value to an empty string.`,
   // Get net connections
   server.tool(
     "get_net_connections",
-    "Get all connections for a named net",
+    "All pins on a net, by its label or supply name (VOUT, GND) or by the name KiCad gives it on the board (/VOUT, /Sheet/EN, Net-(D1-A)). An error when no pin is on a net of that name.",
     {
       schematicPath: z.string().describe("Path to the schematic file"),
       netName: z.string().describe("Name of the net to query"),
@@ -1844,7 +1874,16 @@ edit_schematic_component and set its value to an empty string.`,
   // Legibility: what a reader trips over
   server.tool(
     "check_schematic_legibility",
-    "Checks whether a person can read a schematic sheet: what ERC and a netlist cannot see. Boxes every symbol body, visible reference/value, label and free text and reports text over text (a symbol's own fields included), text over another symbol's body, a symbol's own field across a drawn line of its body (inside an IC's rectangle or beside a capacitor's plates is fine), body over body, a wire through a text (a label's own wire only touches its edge), items on the title block or outside the frame, and a field stored upside down. Each problem comes with its box in sheet mm; look at it with get_schematic_view_region.",
+    "Checks whether a person can read a schematic sheet: what ERC and a netlist cannot see. " +
+      "Texts are measured on KiCad's own drawing of the sheet, so any default font is right; without " +
+      "kicad-cli they are estimated, and the answer says so. Reports text over text (a symbol's own " +
+      "fields and pin texts included), texts too close to tell apart (in one line they read as one " +
+      "word), text over another symbol's body, a symbol's own field across a drawn line of its body " +
+      "(inside an IC's rectangle or beside a capacitor's plates is fine), body over body, a wire " +
+      "through a text (a label's own wire only touches its edge), pin texts that collide inside a " +
+      "library symbol (repair the symbol), items on the title block or outside the frame, and a " +
+      "field stored upside down. Each problem comes with its box in sheet mm; look at it with " +
+      "get_schematic_view_region.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch sheet to check (one sheet)"),
       maxProblems: z
@@ -1858,7 +1897,10 @@ edit_schematic_component and set its value to an empty string.`,
         const counts = Object.entries(result.counts || {})
           .map(([k, v]) => `${k}: ${v}`)
           .join(", ");
-        const lines = [`${result.total} legibility problem(s)${counts ? ` (${counts})` : ""}`];
+        const lines = [
+          `${result.total} legibility problem(s)${counts ? ` (${counts})` : ""}, ` +
+            `texts ${result.textMeasured || "estimated"}`,
+        ];
         (result.problems || []).forEach((p: any) => {
           const b = p.box;
           lines.push(`  ${p.kind.padEnd(19)} ${p.items}  @(${b.x0},${b.y0})-(${b.x1},${b.y1})`);
@@ -2252,7 +2294,8 @@ edit_schematic_component and set its value to an empty string.`,
   server.tool(
     "list_schematic_texts",
     "List all free-form text annotations (notes, headings, documentation strings) in the schematic. " +
-      "Returns position, angle, font size, bold/italic flags, and justification for each text element. " +
+      "Returns the uuid (for edit_schematic_text and delete_schematic_text), position, angle, font " +
+      "size, bold/italic flags, and justification for each text element. " +
       "Optionally filter by a substring match on the text content.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
@@ -2272,7 +2315,7 @@ edit_schematic_component and set its value to an empty string.`,
         }
         const lines = texts.map(
           (t: any) =>
-            `  "${t.text}" at (${t.position.x}, ${t.position.y})` +
+            `  ${t.uuid || "(no uuid)"} "${t.text}" at (${t.position.x}, ${t.position.y})` +
             (t.angle ? ` angle=${t.angle}` : "") +
             ` size=${t.font_size}` +
             (t.bold ? " bold" : "") +

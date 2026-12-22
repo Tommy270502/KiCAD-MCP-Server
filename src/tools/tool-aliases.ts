@@ -23,6 +23,7 @@ export interface AddZoneParams {
   clearance?: number;
   minWidth?: number;
   padConnection?: "thermal" | "solid" | "none";
+  priority?: number;
 }
 
 /** add_zone -> add_copper_pour. Lengths are converted to mm, the unit
@@ -36,6 +37,7 @@ export function addZoneToCopperPour(p: AddZoneParams): Record<string, unknown> {
     clearance: toMm(p.clearance),
     minWidth: toMm(p.minWidth),
     padConnection: p.padConnection,
+    priority: p.priority,
   });
 }
 

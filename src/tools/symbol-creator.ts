@@ -123,6 +123,19 @@ export function registerSymbolCreatorTools(server: McpServer, callKicadScript: F
         .boolean()
         .optional()
         .describe("Replace existing symbol with same name (default false)"),
+      hidePinNames: z.boolean().optional().describe("Do not draw the pin names (default false)"),
+      hidePinNumbers: z
+        .boolean()
+        .optional()
+        .describe("Do not draw the pin numbers (default false)"),
+      pinNameOffset: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          "Gap in mm between a pin's inner end and its name (KiCad's default is 0.508); " +
+            "0 puts the names outside the body, above the pins",
+        ),
     },
     async (args: {
       libraryPath: string;
@@ -138,6 +151,9 @@ export function registerSymbolCreatorTools(server: McpServer, callKicadScript: F
       rectangles?: z.infer<typeof RectSchema>[];
       polylines?: z.infer<typeof PolylineSchema>[];
       overwrite?: boolean;
+      hidePinNames?: boolean;
+      hidePinNumbers?: boolean;
+      pinNameOffset?: number;
     }) => {
       const result = await callKicadScript("create_symbol", args);
       return {

@@ -59,6 +59,7 @@ const SECTIONS = [
   ["schematic-hierarchy.ts", "Hierarchical Sheets"],
   ["variants.ts", "Assembly Variants"],
   ["schematic-layout.ts", "Schematic Layout and Cosmetics"],
+  ["schematic-sheet.ts", "Schematic Notes, No-Connect Marks and Title Block"],
   ["validation.ts", "File Validation"],
   ["library.ts", "Footprint Libraries and Library Tables"],
   ["library-symbol.ts", "Symbol Libraries"],

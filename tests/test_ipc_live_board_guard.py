@@ -482,6 +482,7 @@ def _routes() -> set:
 # Schematic tools that only read: they never reach the board.
 _SCHEMATIC_READS = {
     "check_schematic_legibility",
+    "list_no_connects",
     "export_netlist",
     "export_sch_bom",
     "export_sch_dxf",
@@ -498,6 +499,7 @@ _SCHEMATIC_READS = {
     "generate_netlist",
     "get_elements_in_region",
     "get_net_at_point",
+    "get_schematic_title_block",
     "get_net_connections",
     "get_schematic_component",
     "get_schematic_pin_locations",

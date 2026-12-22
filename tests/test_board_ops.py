@@ -3,8 +3,11 @@
 Fixtures are hand-written KiCad-style S-expressions; no pcbnew involved.
 """
 
+import json
 import math
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -500,17 +503,87 @@ def test_route_polyline_unknown_net_fails(tmp_path):
     assert path.read_bytes() == before
 
 
-def test_route_polyline_requires_numeric_net_code(tmp_path):
+# ---------------------------------------------------------------------------
+# KiCad 10 boards: no numbered net table, every item names its net itself
+# ---------------------------------------------------------------------------
+
+
+def kicad10(text):
+    """The same board the way KiCad 10 writes it."""
+    names = dict(re.findall(r'^  \(net (\d+) "([^"]*)"\)$', text, re.M))
+    text = re.sub(r'^  \(net \d+ "[^"]*"\)\n', "", text, flags=re.M)
+    text = re.sub(r' \(net_name "[^"]*"\)', "", text)
+    return re.sub(r'\(net (\d+)(?: "[^"]*")?\)', lambda m: f'(net "{names[m.group(1)]}")', text)
+
+
+def test_route_polyline_names_the_net_on_a_kicad_10_board(tmp_path):
+    path = write_board(tmp_path, kicad10(BOARD_TEXT))
+    result = bo.route_polyline(path, "SIG", "F.Cu", 0.3, [[0, 0], [10, 0], [12, 2]])
+    assert result["success"] is True, result
+    assert result["written"] is True and result["segments"] == 2
+    added = [
+        seg
+        for seg in q.top_level(q.parse_sexp(path), "segment")
+        if str(q.atom(seg, "uuid", 1)) in result["uuids"]
+    ]
+    assert [q.child(seg, "net")[1:] for seg in added] == [["SIG"], ["SIG"]]
+    assert not re.search(r"\(net \d", path.read_text(encoding="utf-8"))
+
+
+def test_ripup_and_resize_find_the_net_on_a_kicad_10_board(tmp_path):
+    path = write_board(tmp_path, kicad10(BOARD_TEXT))
+    resized = bo.resize_net_traces(path, "GND", 0.4)
+    assert resized["success"] is True, resized
+    assert resized["changed"] == 3
+    removed = bo.ripup_net(path, "+3V3")
+    assert removed["success"] is True, removed
+    assert (removed["removed_segments"], removed["removed_vias"]) == (1, 2)
+    left = path.read_text(encoding="utf-8")
+    assert "u-s4" not in left and "u-v2" not in left and "u-v3" not in left
+    assert "u-s1" in left and "u-s5" in left
+
+
+def test_an_unknown_net_on_a_kicad_10_board_changes_nothing(tmp_path):
+    path = write_board(tmp_path, kicad10(BOARD_TEXT))
+    before = path.read_bytes()
+    result = bo.route_polyline(path, "SPARE", "F.Cu", 0.3, [[0, 0], [1, 0]])
+    assert result["success"] is False
+    assert "Unknown net 'SPARE'" in result["message"]
+    assert path.read_bytes() == before
+
+
+def test_board_inventory_counts_the_nets_of_a_kicad_10_board(tmp_path):
+    inv = bo.board_inventory(write_board(tmp_path, kicad10(BOARD_TEXT)))
+    assert inv["netTableCount"] == 3
+    assert inv["zones"]["by_net"] == {"+3V3": 1, "GND": 2}
+
+
+@pytest.mark.skipif(not shutil.which("kicad-cli"), reason="needs kicad-cli")
+def test_kicad_sees_the_two_pads_connected_by_the_new_trace(tmp_path):
+    def pad(ref, x, y):
+        return (
+            f'(footprint "t:t" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}"\n'
+            '(at 0 0) (layer "F.Fab")) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "SIG")))'
+        )
+
+    edge = '(stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts")'
     path = write_board(
         tmp_path,
-        '(kicad_pcb (version 20260206)\n  (net "PLAIN")\n  (segment (start 0 0) (end 1 0) (width 0.25) (layer "F.Cu") (net "PLAIN"))\n)\n',
-        name="plain.kicad_pcb",
+        '(kicad_pcb (version 20260206) (generator "t") (general (thickness 1.6)) (paper "A4")\n'
+        '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.Fab" user))\n'
+        f"(gr_rect (start 0 0) (end 30 20) {edge})\n{pad('J1', 5, 5)}\n{pad('J2', 15, 9)}\n)\n",
     )
-    before = path.read_bytes()
-    result = bo.route_polyline(path, "PLAIN", "F.Cu", 0.25, [[0, 0], [1, 0]])
-    assert result["success"] is False
-    assert "no numeric net code" in result["message"]
-    assert path.read_bytes() == before
+
+    def open_connections():
+        out = tmp_path / "drc.json"
+        command = ["kicad-cli", "pcb", "drc", "--format", "json", "-o", str(out), str(path)]
+        subprocess.run(command, check=True, capture_output=True)
+        return len(json.loads(out.read_text(encoding="utf-8"))["unconnected_items"])
+
+    assert open_connections() == 1
+    result = bo.route_polyline(path, "SIG", "F.Cu", 0.25, [[5, 5], [11, 5], [15, 9]])
+    assert result["success"] is True, result
+    assert open_connections() == 0
 
 
 @pytest.mark.parametrize(

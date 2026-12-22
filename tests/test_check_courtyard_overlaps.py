@@ -95,6 +95,20 @@ def _cmd(board):
     return cc
 
 
+@pytest.fixture(autouse=True)
+def boxes_decide(monkeypatch):
+    """The mocked courtyards are boxes on one side of the board, without a shape.
+
+    What real courtyard shapes add is tested with KiCad itself in
+    test_real_pcbnew_matrix.py.
+    """
+    monkeypatch.setattr(
+        ComponentCommands,
+        "_footprint_courtyard_shapes",
+        lambda self, fp, position, margin: {0: None},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------

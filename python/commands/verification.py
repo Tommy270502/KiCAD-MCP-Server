@@ -136,7 +136,7 @@ def parse_netlist_export(root: Any) -> Dict[str, Dict[str, Any]]:
 
 
 def board_pin_map(footprints: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """``quality.board_footprints`` output -> ``{ref: {lib_id, pads}}`` map.
+    """``quality.board_footprints`` output -> ``{ref: {lib_id, pads, board_only}}`` map.
 
     Unnumbered pads (mechanical/mounting holes) are skipped: they cannot be
     matched to a schematic pin number.
@@ -147,6 +147,7 @@ def board_pin_map(footprints: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]
         if not ref:
             continue
         entry = out.setdefault(ref, {"lib_id": fp.get("lib_id", ""), "pads": {}})
+        entry["board_only"] = "board_only" in (fp.get("attributes") or [])
         for pad in fp.get("pads") or []:
             number = str(pad.get("number") or "").strip()
             if not number:
@@ -170,7 +171,10 @@ def compare_netlist_and_board(
     netlist_refs = set(netlist)
     board_refs = set(board)
     only_in_schematic = sorted(netlist_refs - board_refs)
-    only_on_board = sorted(board_refs - netlist_refs)
+    # Tooling holes, logos: the board says itself that the schematic does not have them.
+    only_on_board = sorted(
+        ref for ref in board_refs - netlist_refs if not board[ref].get("board_only")
+    )
 
     mismatches: List[Dict[str, Any]] = []
     for ref in only_in_schematic:
@@ -949,7 +953,8 @@ def verify_bom_coverage(board_path: Path, bom_path: Path) -> Dict[str, Any]:
 
     Reuses :func:`commands.quality.parse_bom_csv`; designators inside one cell
     may be separated by commas, semicolons or whitespace.  BOM quantities are
-    read from the Quantity/Qty column when present.  DNP is not inferred.
+    read from the Quantity/Qty column when present.  Footprints the board marks
+    do-not-populate or excluded from the BOM are not expected in it.
     """
     board_path, bom_path = Path(board_path), Path(bom_path)
     bom_coverage: Dict[str, Any] = {
@@ -957,8 +962,8 @@ def verify_bom_coverage(board_path: Path, bom_path: Path) -> Dict[str, Any]:
         "designator_separators": "commas, semicolons and whitespace",
         "quantity_column": "Quantity/Qty parsed when present; a row quantity must equal "
         "its designator count (flags quantity > 1 not mapped to multiple designators)",
-        "dnp": "Not inferred. DNP is only reflected if the BOM exporter omitted the "
-        "designator; no DNP column is read.",
+        "dnp": "Footprints the board marks do-not-populate or excluded from the BOM are "
+        "listed in left_out_on_board, not as missing; no DNP column of the BOM is read.",
     }
     if not bom_path.is_file():
         return {
@@ -1088,7 +1093,12 @@ def verify_bom_coverage(board_path: Path, bom_path: Path) -> Dict[str, Any]:
         )
 
     bom_refs = set(bom_ref_rows)
-    missing_from_bom = sorted(board_refs - bom_refs)
+    left_out = {
+        str(fp["reference"]).strip()
+        for fp in fps
+        if {"dnp", "exclude_from_bom"} & set(fp["attributes"])
+    }
+    missing_from_bom = sorted(board_refs - bom_refs - left_out)
     missing_from_board = sorted(bom_refs - board_refs)
 
     issues: List[Dict[str, Any]] = []
@@ -1137,6 +1147,7 @@ def verify_bom_coverage(board_path: Path, bom_path: Path) -> Dict[str, Any]:
         "verdict": "ok" if not issues else "issues",
         "missing_from_bom": missing_from_bom,
         "missing_from_board": missing_from_board,
+        "left_out_on_board": sorted(left_out),
         "duplicate_refs": sorted(duplicate_refs),
         "duplicate_board_refs": duplicate_board_refs,
         "quantity_issues": quantity_issues,

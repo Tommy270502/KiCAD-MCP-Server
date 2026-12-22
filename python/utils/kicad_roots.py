@@ -41,7 +41,7 @@ import re
 import stat
 import sys
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import Iterable, Iterator, List, MutableMapping, Optional, Tuple
 
 logger = logging.getLogger("kicad_interface")
 
@@ -302,6 +302,32 @@ def reroot_kicad_app_path(path: Path) -> List[Path]:
                     return []
                 return [app / "Contents" / suffix for app in macos_kicad_apps()]
     return []
+
+
+_LIBRARY_FOLDERS = {
+    "SYMBOL": "symbols",
+    "FOOTPRINT": "footprints",
+    "3DMODEL": "3dmodels",
+    "TEMPLATE": "template",
+}
+
+
+def complete_library_dirs(environ: MutableMapping[str, str]) -> None:
+    """Set the KICAD<n>_*_DIR variables that are missing from the one that is there.
+
+    KiCad keeps its library folders side by side. An install outside the usual
+    places (an unpacked AppImage, say) is often configured with the footprint
+    folder alone, and then no stock symbol was found. Folders that are
+    configured or do not exist are left alone.
+    """
+    for name, value in list(environ.items()):
+        match = re.fullmatch(r"KICAD(\d+)_(\w+)_DIR", name)
+        if not match or match[2] not in _LIBRARY_FOLDERS or not value:
+            continue
+        for kind, folder in _LIBRARY_FOLDERS.items():
+            sibling = Path(value).parent / folder
+            if f"KICAD{match[1]}_{kind}_DIR" not in environ and sibling.is_dir():
+                environ[f"KICAD{match[1]}_{kind}_DIR"] = str(sibling)
 
 
 def reset_cache() -> None:

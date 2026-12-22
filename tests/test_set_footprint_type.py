@@ -143,6 +143,27 @@ class TestSetFootprintTypeSwig:
         fp.SetExcludedFromBOM.assert_not_called()
         fp.SetBoardOnly.assert_not_called()
 
+    def test_flags_alone_keep_the_type(self):
+        """Leaving a part out of the BOM must not need its placement type repeated."""
+        fp = _make_footprint_mock(attrs=_pcbnew_stub.FP_THROUGH_HOLE)
+        cmd = _make_component_commands(fp)
+
+        result = cmd.set_footprint_type({"reference": "J1", "exclude_from_bom": True})
+
+        assert result["success"] is True
+        assert result["component"]["type"] == "through_hole"
+        fp.SetAttributes.assert_not_called()
+        fp.SetExcludedFromBOM.assert_called_once_with(True)
+
+    def test_neither_type_nor_flag_is_an_error(self):
+        fp = _make_footprint_mock(attrs=_pcbnew_stub.FP_SMD)
+        cmd = _make_component_commands(fp)
+
+        result = cmd.set_footprint_type({"reference": "R1"})
+
+        assert result["success"] is False
+        assert "exclude_from_bom" in result["errorDetails"]
+
     def test_missing_reference_returns_error(self):
         fp = _make_footprint_mock()
         cmd = _make_component_commands(fp)
@@ -337,6 +358,24 @@ class TestSetFootprintTypeIpc:
 
         assert result["success"] is True
         assert target_fp.proto.attributes.mounting_style == fms.FMS_THROUGH_HOLE
+
+    def test_ipc_flags_alone_keep_the_type(self):
+        iface = _make_ipc_iface()
+        target_fp = _make_kipy_fp_mock("J1")
+        fms = _fms_stub()
+        target_fp.proto.attributes.mounting_style = fms.FMS_THROUGH_HOLE
+        board_mock = iface.ipc_board_api._get_board.return_value
+        board_mock.get_footprints.return_value = [target_fp]
+
+        proto_mod = types.ModuleType("kipy.proto.board.board_types_pb2")
+        proto_mod.FootprintMountingStyle = fms
+        with patch.dict(sys.modules, {"kipy.proto.board.board_types_pb2": proto_mod}):
+            result = iface._ipc_set_footprint_type({"reference": "J1", "exclude_from_bom": True})
+
+        assert result["success"] is True
+        assert target_fp.proto.attributes.mounting_style == fms.FMS_THROUGH_HOLE
+        assert target_fp.proto.attributes.exclude_from_bill_of_materials is True
+        assert result["component"]["type"] == "through_hole"
 
     def test_ipc_sets_exclude_from_pos_when_provided(self):
         iface = _make_ipc_iface()

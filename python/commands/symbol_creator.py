@@ -151,6 +151,9 @@ class SymbolCreator:
         rectangles: Optional[List[Dict[str, Any]]] = None,
         polylines: Optional[List[Dict[str, Any]]] = None,
         overwrite: bool = False,
+        hide_pin_names: bool = False,
+        hide_pin_numbers: bool = False,
+        pin_name_offset: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Add a new symbol to a .kicad_sym library (creates the file if missing).
@@ -194,6 +197,11 @@ class SymbolCreator:
             {"points": [{"x":float,"y":float},...], "width"(opt), "fill"(opt)}
         overwrite : bool
             Replace existing symbol with same name (default False).
+        hide_pin_names, hide_pin_numbers : bool
+            Do not draw them (default False).
+        pin_name_offset : float or None
+            Gap in mm between a pin's inner end and its name; 0 puts the names
+            outside the body, above the pins (default None: KiCad's 0.508).
 
         Returns
         -------
@@ -245,6 +253,7 @@ class SymbolCreator:
             pins=pins,
             rectangles=rectangles,
             polylines=polylines,
+            pin_text=_pin_text_lines(hide_pin_names, hide_pin_numbers, pin_name_offset),
         )
 
         # Insert before closing paren of library
@@ -414,12 +423,14 @@ class SymbolCreator:
         pins: List[Dict[str, Any]],
         rectangles: List[Dict[str, Any]],
         polylines: List[Dict[str, Any]],
+        pin_text: List[str],
     ) -> str:
         lines: List[str] = []
         bom_str = "yes" if in_bom else "no"
         board_str = "yes" if on_board else "no"
 
         lines.append(f'  (symbol "{name}"')
+        lines.extend(pin_text)
         lines.append(f"    (exclude_from_sim no)")
         lines.append(f"    (in_bom {bom_str})")
         lines.append(f"    (on_board {board_str})")
@@ -526,6 +537,15 @@ def _polyline_lines(pl: Dict[str, Any]) -> List[str]:
         f"      )",
     ]
     return lines
+
+
+def _pin_text_lines(hide_names: bool, hide_numbers: bool, offset: Optional[float]) -> List[str]:
+    """How the symbol shows its pin numbers and names; nothing for KiCad's defaults."""
+    hide = " (hide yes)"
+    names = "" if offset is None else f" (offset {_fmt(offset)})"
+    names += hide if hide_names else ""
+    lines = [f"    (pin_numbers{hide})"] if hide_numbers else []
+    return lines + ([f"    (pin_names{names})"] if names else [])
 
 
 def _pin_lines(pin: Dict[str, Any]) -> List[str]:

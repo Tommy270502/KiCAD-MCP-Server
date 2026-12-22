@@ -19,7 +19,7 @@ export function registerBoardOpsTools(server: McpServer, callKicadScript: Functi
       "nets fail. No DRC or zone refill is run afterwards.",
     {
       boardPath: z.string().describe("Path to the saved .kicad_pcb file"),
-      net: z.string().describe("Net name from the board's net table"),
+      net: z.string().describe("Name of a net on the board"),
       includeVias: z.boolean().optional().describe("Also remove vias on the net; default true"),
       layers: z
         .array(z.string())
@@ -38,7 +38,7 @@ export function registerBoardOpsTools(server: McpServer, callKicadScript: Functi
       "the change without writing. Does not touch vias, zones or the net table.",
     {
       boardPath: z.string().describe("Path to the saved .kicad_pcb file"),
-      net: z.string().describe("Net name from the board's net table"),
+      net: z.string().describe("Name of a net on the board"),
       widthMm: z.number().describe("New trace width in mm (> 0, <= 20)"),
       layers: z
         .array(z.string())
@@ -70,12 +70,12 @@ export function registerBoardOpsTools(server: McpServer, callKicadScript: Functi
     "route_polyline",
     "Insert straight top-level track segments between consecutive points on one layer and net in the " +
       "saved .kicad_pcb file. Points are {x, y} or [x, y] in mm (at least 2); consecutive duplicate points " +
-      "are rejected, as are unknown nets (resolved to their numeric code via the board net table), widths " +
-      "<= 0 or > 20 mm, and KiCad lock files (*.lck). Adds one (segment ...) node per pair with a fresh " +
+      "are rejected, as are unknown nets, widths <= 0 or > 20 mm, and KiCad lock files (*.lck). Adds one " +
+      "(segment ...) node per pair with a fresh " +
       "UUID; adds no vias or layer changes and never alters the net table. dryRun=true reports without writing.",
     {
       boardPath: z.string().describe("Path to the saved .kicad_pcb file"),
-      net: z.string().describe("Net name that must exist in the board net table"),
+      net: z.string().describe("Name of a net on the board, e.g. GND or /SCL"),
       layer: z.string().describe("Copper layer name, e.g. F.Cu or B.Cu"),
       widthMm: z.number().describe("Trace width in mm (> 0, <= 20)"),
       points: z

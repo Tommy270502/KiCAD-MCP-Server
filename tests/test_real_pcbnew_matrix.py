@@ -99,6 +99,104 @@ def test_check_courtyard_overlaps_uses_each_courtyard_outline_with_real_pcbnew()
     assert [{o["a"], o["b"]} for o in hit["overlaps"]] == [{"A1", "R1"}]
 
 
+def _overlapping(board, **params):
+    from commands.component import ComponentCommands
+
+    result = ComponentCommands(board=board).check_courtyard_overlaps(
+        {"include_boundary": False, **params}
+    )
+    assert result["success"] is True, result
+    return {frozenset((o["a"], o["b"])): o for o in result["overlaps"]}
+
+
+def test_courtyards_overlap_only_where_their_shapes_do() -> None:
+    """Upright boxes reported 1338 overlaps on KiCad's demo boards that KiCad does not."""
+    import pcbnew
+
+    board = pcbnew.BOARD()
+    box = [(-2, -1, 2, 1)]
+    a = _courtyard_footprint(pcbnew, board, "U1", box, (10, 10))
+    b = _courtyard_footprint(pcbnew, board, "U2", box, (11.5, 11.5))
+    pair = frozenset(("U1", "U2"))
+    # KiCad draws a courtyard in by 5 um on each side, so that touching parts are fine.
+    assert _overlapping(board)[pair]["overlap_area_mm2"] == pytest.approx(2.49 * 0.49, abs=1e-3)
+
+    # Side by side at 45 degrees they are 0.12 mm apart, though the boxes around them overlap.
+    assert _overlapping(board)[pair]["estimated"] is False
+    positions = {"U1": [10, 10, 45], "U2": [11.5, 11.5, 45]}
+    assert _overlapping(board, positions=positions) == {}
+    assert pair in _overlapping(board, positions=positions, margin=0.1)
+    for part in (a, b):
+        part.SetOrientationDegrees(45)
+        part.BuildCourtyardCaches()
+    assert _overlapping(board) == {}
+
+
+def test_virtual_turn_covers_what_the_real_turn_covers() -> None:
+    import pcbnew
+
+    board = pcbnew.BOARD()
+    part = _courtyard_footprint(pcbnew, board, "J1", [(0, -0.5, 6, 0.5)], (20, 20))
+    _courtyard_footprint(pcbnew, board, "R1", [(-1, -1, 1, 1)], (20, 15))
+    planned = {
+        angle: set(_overlapping(board, positions={"J1": [20, 20, angle]}))
+        for angle in (0, 90, 180, 270)
+    }
+    for angle, pairs in planned.items():
+        part.SetOrientationDegrees(angle)
+        part.BuildCourtyardCaches()
+        assert set(_overlapping(board)) == pairs, angle
+    assert [angle for angle, pairs in planned.items() if pairs] == [90]
+
+
+def test_parts_on_opposite_sides_do_not_overlap() -> None:
+    import pcbnew
+
+    board = pcbnew.BOARD()
+    _courtyard_footprint(pcbnew, board, "U1", [(-2, -1, 2, 1)], (10, 10))
+    back = _courtyard_footprint(pcbnew, board, "U2", [(-2, -1, 2, 1)], (10, 10))
+    assert _overlapping(board)
+    back.Flip(back.GetPosition(), pcbnew.FLIP_DIRECTION_LEFT_RIGHT)
+    back.BuildCourtyardCaches()
+    assert _overlapping(board) == {}
+
+
+def test_without_a_courtyard_only_the_body_counts() -> None:
+    """Neither a name beside the part nor artwork without pads takes up room."""
+    import pcbnew
+
+    board = pcbnew.BOARD()
+
+    def part(reference, x, pads=1):
+        fp = pcbnew.FOOTPRINT(board)
+        fp.SetReference(reference)
+        fp.Reference().SetTextSize(pcbnew.VECTOR2I(pcbnew.FromMM(3), pcbnew.FromMM(3)))
+        for _ in range(pads):
+            pad = pcbnew.PAD(fp)
+            pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            pad.SetLayerSet(pad.SMDMask())
+            pad.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(1), pcbnew.FromMM(1)))
+            fp.Add(pad)
+        if not pads:
+            shape = pcbnew.PCB_SHAPE(fp, pcbnew.SHAPE_T_RECT)
+            shape.SetLayer(pcbnew.F_SilkS)
+            shape.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(-3), pcbnew.FromMM(-3)))
+            shape.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(3), pcbnew.FromMM(3)))
+            fp.Add(shape)
+        board.Add(fp)
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(10)))
+        return fp
+
+    part("RESISTOR1", 10)
+    part("RESISTOR2", 12)
+    part("LOGO", 11, pads=0)
+    assert _overlapping(board) == {}
+    part("RESISTOR3", 12.9)
+    found = _overlapping(board)
+    assert set(found) == {frozenset(("RESISTOR2", "RESISTOR3"))}
+    assert [o["estimated"] for o in found.values()] == [True]
+
+
 def test_suggest_placement_predicts_pads_and_courtyard_as_kicad_turns_them() -> None:
     """#607: the optimizer's rotated pad and courtyard positions match KiCad's."""
     import pcbnew

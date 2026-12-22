@@ -5,9 +5,9 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 329
-**Tools indexed for keyword discovery:** 329 in 30 categories
-**Last updated:** 2026-12-20
+**Tools registered on the server:** 336
+**Tools indexed for keyword discovery:** 336 in 30 categories
+**Last updated:** 2026-12-22
 
 ## How to read this document
 
@@ -317,6 +317,22 @@ _Source: `src/tools/schematic-layout.ts`_
 | `autoplace_schematic_fields`             | Automatically reposition every component's Reference and Value field so they sit outside the component body AND outside any net labels attached to... | `schematic_layout` |
 | `lint_schematic_cosmetic`                | Netlist-safe cosmetic cleanup of a .kicad_sch, applied as raw-text edits that never move a symbol, pin, wire, junction, or label anchor.              | `schematic_layout` |
 | `suggest_schematic_declutter`            | Re-orient overlapping net/global labels so their text lands in free space and becomes readable.                                                       | `schematic_layout` |
+
+---
+
+## Schematic Notes, No-Connect Marks and Title Block (7 tools)
+
+_Source: `src/tools/schematic-sheet.ts`_
+
+| Tool                        | Description                                                                                                                 | Discovery   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `edit_schematic_text`       | Change a note or heading that is already on a schematic sheet: its wording, position, angle, size, weight or justification. | `schematic` |
+| `delete_schematic_text`     | Delete a note or heading from a schematic sheet.                                                                            | `schematic` |
+| `list_no_connects`          | List the no-connect marks (X) on a schematic sheet with the pin each one sits on.                                           | `schematic` |
+| `move_no_connect`           | Move a no-connect mark (X) to another pin or position.                                                                      | `schematic` |
+| `delete_no_connect`         | Delete a no-connect mark (X), for example when its pin comes into use.                                                      | `schematic` |
+| `get_schematic_title_block` | Read a schematic sheet's title block: title, date, revision, company and comments.                                          | `schematic` |
+| `set_schematic_title_block` | Fill in a schematic sheet's title block.                                                                                    | `schematic` |
 
 ---
 
@@ -686,49 +702,50 @@ _Source: `src/tools/verification.ts`_
 
 ## Summary by source file
 
-| Source file              | Section                                | Tools   |
-| ------------------------ | -------------------------------------- | ------- |
-| `project.ts`             | Project and Board Files                | 12      |
-| `board.ts`               | Board Management                       | 22      |
-| `component.ts`           | Component Management                   | 27      |
-| `routing.ts`             | Routing                                | 19      |
-| `design-rules.ts`        | Design Rules and DRC                   | 9       |
-| `export.ts`              | Export and Fabrication Output          | 27      |
-| `schematic.ts`           | Schematic                              | 50      |
-| `schematic-batch.ts`     | Schematic Batch Operations             | 9       |
-| `schematic-hierarchy.ts` | Hierarchical Sheets                    | 5       |
-| `variants.ts`            | Assembly Variants                      | 5       |
-| `schematic-layout.ts`    | Schematic Layout and Cosmetics         | 5       |
-| `validation.ts`          | File Validation                        | 2       |
-| `library.ts`             | Footprint Libraries and Library Tables | 7       |
-| `library-symbol.ts`      | Symbol Libraries                       | 9       |
-| `footprint.ts`           | Footprint Creator                      | 8       |
-| `symbol-creator.ts`      | Symbol Creator                         | 8       |
-| `datasheet.ts`           | Datasheet Tools                        | 2       |
-| `jlcpcb-api.ts`          | JLCPCB Integration                     | 5       |
-| `parts-registry.ts`      | Parts Registry                         | 3       |
-| `freerouting.ts`         | Freerouting Autorouter                 | 4       |
-| `eagle.ts`               | Eagle Import                           | 1       |
-| `pcb-import.ts`          | PCB Import                             | 1       |
-| `ui.ts`                  | KiCad UI and Backend                   | 3       |
-| `router.ts`              | Tool Discovery                         | 3       |
-| `board-ops.ts`           | board-ops.ts                           | 5       |
-| `digikey-api.ts`         | digikey-api.ts                         | 3       |
-| `gui-driver.ts`          | gui-driver.ts                          | 12      |
-| `libcheck.ts`            | libcheck.ts                            | 3       |
-| `manufacturing.ts`       | manufacturing.ts                       | 3       |
-| `netclass.ts`            | netclass.ts                            | 4       |
-| `quality.ts`             | quality.ts                             | 32      |
-| `remediate.ts`           | remediate.ts                           | 3       |
-| `safety.ts`              | safety.ts                              | 5       |
-| `schematic-net.ts`       | schematic-net.ts                       | 6       |
-| `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| `verification.ts`        | verification.ts                        | 4       |
-| **Total**                |                                        | **329** |
+| Source file              | Section                                           | Tools   |
+| ------------------------ | ------------------------------------------------- | ------- |
+| `project.ts`             | Project and Board Files                           | 12      |
+| `board.ts`               | Board Management                                  | 22      |
+| `component.ts`           | Component Management                              | 27      |
+| `routing.ts`             | Routing                                           | 19      |
+| `design-rules.ts`        | Design Rules and DRC                              | 9       |
+| `export.ts`              | Export and Fabrication Output                     | 27      |
+| `schematic.ts`           | Schematic                                         | 50      |
+| `schematic-batch.ts`     | Schematic Batch Operations                        | 9       |
+| `schematic-hierarchy.ts` | Hierarchical Sheets                               | 5       |
+| `variants.ts`            | Assembly Variants                                 | 5       |
+| `schematic-layout.ts`    | Schematic Layout and Cosmetics                    | 5       |
+| `schematic-sheet.ts`     | Schematic Notes, No-Connect Marks and Title Block | 7       |
+| `validation.ts`          | File Validation                                   | 2       |
+| `library.ts`             | Footprint Libraries and Library Tables            | 7       |
+| `library-symbol.ts`      | Symbol Libraries                                  | 9       |
+| `footprint.ts`           | Footprint Creator                                 | 8       |
+| `symbol-creator.ts`      | Symbol Creator                                    | 8       |
+| `datasheet.ts`           | Datasheet Tools                                   | 2       |
+| `jlcpcb-api.ts`          | JLCPCB Integration                                | 5       |
+| `parts-registry.ts`      | Parts Registry                                    | 3       |
+| `freerouting.ts`         | Freerouting Autorouter                            | 4       |
+| `eagle.ts`               | Eagle Import                                      | 1       |
+| `pcb-import.ts`          | PCB Import                                        | 1       |
+| `ui.ts`                  | KiCad UI and Backend                              | 3       |
+| `router.ts`              | Tool Discovery                                    | 3       |
+| `board-ops.ts`           | board-ops.ts                                      | 5       |
+| `digikey-api.ts`         | digikey-api.ts                                    | 3       |
+| `gui-driver.ts`          | gui-driver.ts                                     | 12      |
+| `libcheck.ts`            | libcheck.ts                                       | 3       |
+| `manufacturing.ts`       | manufacturing.ts                                  | 3       |
+| `netclass.ts`            | netclass.ts                                       | 4       |
+| `quality.ts`             | quality.ts                                        | 32      |
+| `remediate.ts`           | remediate.ts                                      | 3       |
+| `safety.ts`              | safety.ts                                         | 5       |
+| `schematic-net.ts`       | schematic-net.ts                                  | 6       |
+| `toolboxes.ts`           | toolboxes.ts                                      | 3       |
+| `verification.ts`        | verification.ts                                   | 4       |
+| **Total**                |                                                   | **336** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 329 of the 329 registered tools.
+These are the categories `search_tools` searches. They cover 336 of the 336 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -736,7 +753,7 @@ These are the categories `search_tools` searches. They cover 329 of the 329 regi
 | `component`                | 23            |
 | `export`                   | 27            |
 | `drc`                      | 10            |
-| `schematic`                | 39            |
+| `schematic`                | 46            |
 | `library`                  | 9             |
 | `symbol_library`           | 17            |
 | `symbol_pins`              | 3             |
@@ -762,6 +779,6 @@ These are the categories `search_tools` searches. They cover 329 of the 329 regi
 | `netclass`                 | 4             |
 | `libcheck`                 | 3             |
 | `remediate`                | 3             |
-| **Indexed total**          | **329**       |
+| **Indexed total**          | **336**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **329**       |
+| **Registered total**       | **336**       |

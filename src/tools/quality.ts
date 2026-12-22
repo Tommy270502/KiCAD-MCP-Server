@@ -110,22 +110,39 @@ export function registerQualityTools(server: McpServer, callKicadScript: Functio
 
   server.tool(
     "export_jlcpcb_package",
-    "Build a JLCPCB-ready package into a fresh output directory with kicad-cli: Gerbers, drill, position " +
-      "file, and (with schematicPath) BOM, plus a manifest.json with hashes. Never uploads anything.",
+    "Write the files JLCPCB's order form takes into a fresh output directory: a Gerber zip (fabrication " +
+      "layers and Excellon drill files, plated and non-plated apart), the CPL (Designator, Mid X, Mid Y, " +
+      "Layer, Rotation) and, with schematicPath, the BOM (Comment, Designator, Footprint, LCSC Part #), " +
+      "plus manifest.json with hashes. 'uploads' names the three files. Parts marked do-not-populate, " +
+      "excluded from the BOM or from position files, or valued DNP are left out and listed in " +
+      "'not_placed'. 'issues' lists what to solve before ordering: missing or malformed LCSC numbers, " +
+      "parts in only one of the two lists, duplicate references. Run DRC and ERC first (preflight); " +
+      "afterwards check every part's side and rotation in JLCPCB's placement preview. Never uploads anything.",
     {
       boardPath: z.string(),
-      schematicPath: z.string().optional(),
+      schematicPath: z.string().optional().describe("Needed for the BOM"),
       outputDir: z.string(),
-      force: z.boolean().optional().describe("Allow writing into a non-empty directory; default refuses"),
+      lcscField: z
+        .string()
+        .optional()
+        .describe(
+          "Symbol field with the LCSC number; default: LCSC, LCSC Part #, JLCPCB Part # and the like",
+        ),
+      force: z
+        .boolean()
+        .optional()
+        .describe(
+          "Allow writing into a non-empty directory; default refuses. Old files stay out of the zip",
+        ),
     },
     async (args) => respond(await call("export_jlcpcb_package", args)),
   );
 
   server.tool(
     "check_pin_map",
-    "Check symbol/footprint pin consistency: unconnected board pads, and (with schematicPath) pad-count " +
-      "mismatches between the kicad-cli netlist and the placed footprints. Verdict is INCOMPLETE when the " +
-      "netlist cannot be produced.",
+    "Check symbol/footprint pin consistency: numbered board pads without a net, and (with schematicPath) " +
+      "symbol pins without a pad and pads without a pin, from the kicad-cli netlist. Pads without a number " +
+      "(mounting holes, paste openings) are ignored. Verdict is INCOMPLETE when the netlist cannot be produced.",
     { schematicPath: z.string().optional(), boardPath: z.string() },
     async (args) => respond(await call("check_pin_map", args)),
   );

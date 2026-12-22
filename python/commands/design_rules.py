@@ -19,7 +19,9 @@ from commands.routing import (
 )
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.kicad_dru import (
+    build_edge_clearance_rule,
     build_layer_constraint_rule,
+    build_trace_bend_rule,
     persist_layer_constraint_rule,
     resolve_dru_path,
     rule_name_for_layer,
@@ -47,6 +49,13 @@ class DesignRuleCommands:
                 }
 
             design_settings = self.board.GetDesignSettings()
+            rule_file, error = self._write_rule_file(params)
+            if error:
+                return {
+                    "success": False,
+                    "message": "Design rules not set",
+                    "errorDetails": error,
+                }
 
             # Convert mm to nanometers for KiCAD internal units
             scale = 1000000  # mm to nm
@@ -140,6 +149,10 @@ class DesignRuleCommands:
                 design_settings.m_HoleClearance = int(params["holeClearance"] * scale)
             if "holeToHoleMin" in params:
                 design_settings.m_HoleToHoleMin = int(params["holeToHoleMin"] * scale)
+            if "copperEdgeClearance" in params:
+                design_settings.m_CopperEdgeClearance = int(
+                    round(params["copperEdgeClearance"] * scale)
+                )
 
             # Build response with KiCAD 9.0 compatible properties
             # After UseCustomTrackViaSize(True), GetCurrent* returns the custom values
@@ -158,6 +171,7 @@ class DesignRuleCommands:
                 "holeClearance": design_settings.m_HoleClearance / scale,
                 "holeToHoleMin": design_settings.m_HoleToHoleMin / scale,
                 "viasMinAnnularWidth": design_settings.m_ViasMinAnnularWidth / scale,
+                "copperEdgeClearance": design_settings.m_CopperEdgeClearance / scale,
             }
 
             result = {
@@ -165,6 +179,8 @@ class DesignRuleCommands:
                 "message": "Updated design rules",
                 "rules": response_rules,
             }
+            if rule_file:
+                result["ruleFile"] = rule_file
             if warnings:
                 result["warnings"] = warnings
             return result
@@ -176,6 +192,39 @@ class DesignRuleCommands:
                 "message": "Failed to set design rules",
                 "errorDetails": str(e),
             }
+
+    def _write_rule_file(self, params: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+        """Write the limits that only a design rule can express to the board's .kicad_dru.
+
+        Returns the file written (None without a request) and what is wrong, if anything.
+        """
+        rules = []
+        by_net = params.get("edgeClearanceByNet")
+        if by_net is not None:
+            if not isinstance(by_net, dict) or not by_net:
+                return None, "edgeClearanceByNet must map net names to a limit in mm"
+            nets = self.board.GetNetInfo().NetsByName()
+            for net, limit in by_net.items():
+                if not nets.has_key(net):
+                    return None, f"no net named {net!r} on the board"
+                if any(c in net for c in "'\"\\*?\n\r"):
+                    return None, f"the net name {net!r} cannot be written in a design rule"
+                if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 0:
+                    return None, f"the limit for {net!r} must be a number of mm, 0 or more"
+                rules.append(build_edge_clearance_rule(net, limit))
+        bend = params.get("maxTraceBend")
+        if bend is not None:
+            if isinstance(bend, bool) or not isinstance(bend, (int, float)) or not 0 < bend < 179:
+                return None, "maxTraceBend must be an angle in degrees between 0 and 179"
+            rules.append(build_trace_bend_rule(bend))
+        if not rules:
+            return None, None
+        path = resolve_dru_path(self.board.GetFileName())
+        for rule in rules:
+            saved = persist_layer_constraint_rule(path, *rule)
+            if not saved["persisted"]:
+                return None, saved["warning"]
+        return path, None
 
     def get_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Get current design rules - KiCAD 9.0 compatible"""

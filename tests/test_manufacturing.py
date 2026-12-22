@@ -671,6 +671,40 @@ def test_export_then_verify_roundtrip_passes(tmp_path):
     assert verified["coverage"]["schematic"]["sha256"] == sha256(sch)
 
 
+@pytest.mark.parametrize("changed", ["board", "schematic"])
+def test_verify_fab_package_notices_a_later_change_of_the_design(tmp_path, changed):
+    """Every file is intact, but it shows the design as it was before the change."""
+    sources = {
+        "board": write_board(tmp_path, refs=("R1", "R2")),
+        "schematic": write_schematic(tmp_path),
+    }
+    out = tmp_path / "fab"
+    m.export_fab_bundle(
+        sources["board"],
+        out,
+        schematic_path=sources["schematic"],
+        run_cli=FakeCli(refs=("R1", "R2")),
+        cli_version="10.0.6",
+        drill_map_supported=True,
+    )
+    sources[changed].write_text(sources[changed].read_text() + "\n", encoding="utf-8")
+
+    result = m.verify_fab_package(
+        out, board_path=sources["board"], schematic_path=sources["schematic"]
+    )
+
+    assert result["verdict"] == "REVIEW"
+    assert [i["code"] for i in result["issues"]] == [f"{changed}_changed_since_export"]
+    assert "export" in result["issues"][0]["message"].lower()
+
+
+def test_verify_fab_package_says_when_the_manifest_names_no_source(tmp_path):
+    board = write_board(tmp_path, refs=("R1", "R2"))
+    result = m.verify_fab_package(standard_package(tmp_path), board_path=board)
+    assert result["verdict"] == "PASS"
+    assert result["coverage"]["exported_from"] == {"board": "not recorded"}
+
+
 def test_verify_fab_package_review_for_missing_optional_classes(tmp_path):
     pkg = tmp_path / "partial"
     pkg.mkdir()
@@ -805,6 +839,98 @@ def test_verify_fab_package_cpl_reference_comparison(tmp_path):
     cmp = result["coverage"]["position_ref_compare"]
     assert cmp["missing"] == ["R2"] and cmp["extra"] == ["R3"]
     assert cmp["missing_count"] == 1 and cmp["extra_count"] == 1
+
+
+def flag_footprint(board, ref, attributes):
+    """Give one footprint of ``write_board`` its fabrication attributes."""
+    text = board.read_text(encoding="utf-8")
+    name = f'(property "Reference" "{ref}"'
+    assert text.count(name) == 1
+    board.write_text(text.replace(name, f"(attr {attributes}) {name}"), encoding="utf-8")
+
+
+def test_verify_fab_package_does_not_miss_what_the_board_leaves_out(tmp_path):
+    board = write_board(tmp_path, refs=("R1", "R2", "C3", "H1", "TP1"))
+    flag_footprint(board, "C3", "smd dnp")
+    flag_footprint(board, "H1", "exclude_from_pos_files exclude_from_bom")
+    pkg = standard_package(tmp_path, pos_refs=("R1", "R2"))
+    result = m.verify_fab_package(pkg, board_path=board)
+    # TP1 carries no such flag, so nobody decided to leave it out.
+    issue = next(i for i in result["issues"] if i["code"] == "position_ref_mismatch")
+    assert issue["missing"] == ["TP1"]
+    assert result["coverage"]["board"]["footprints"] == 5
+
+
+@pytest.mark.parametrize("attributes", ["smd dnp", "smd exclude_from_bom"])
+def test_verify_fab_package_a_flagged_part_may_be_in_the_position_file(tmp_path, attributes):
+    # KiCad's own position file lists such parts, JLCPCB's list does not.
+    board = write_board(tmp_path, refs=("R1", "R2", "C3"))
+    flag_footprint(board, "C3", attributes)
+    with_it = standard_package(tmp_path, "with", pos_refs=("R1", "R2", "C3"))
+    without = standard_package(tmp_path, "without", pos_refs=("R1", "R2"))
+    assert m.verify_fab_package(with_it, board_path=board)["verdict"] == "PASS"
+    assert m.verify_fab_package(without, board_path=board)["verdict"] == "PASS"
+
+
+NO_HOLES = "M48\n; DRILL file KiCad 10.0.6\nFMAT,2\nMETRIC\n%\nG90\nG05\nM30\n"
+
+
+@pytest.mark.parametrize(
+    "drill_file, hole, codes",
+    [
+        # KiCad writes both files, also when the board has no such holes.
+        ("board-NPTH.drl", "", set()),
+        ("board-PTH.drl", '(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1))', set()),
+        (
+            "board-NPTH.drl",
+            '(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1))',
+            {"drill_missing_tools", "drill_missing_coordinates"},
+        ),
+        (
+            "board-PTH.drl",
+            '(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 1))',
+            {"drill_missing_tools", "drill_missing_coordinates"},
+        ),
+        (
+            "board.drl",
+            '(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1))',
+            {"drill_missing_tools", "drill_missing_coordinates"},
+        ),
+    ],
+)
+def test_verify_fab_package_an_empty_drill_file_must_match_the_board(
+    tmp_path, drill_file, hole, codes
+):
+    board = write_board(tmp_path)
+    text = board.read_text(encoding="utf-8")
+    board.write_text(text.replace('(property "Value" "10k"', hole + ' (property "Value" "10k"', 1))
+    pkg = standard_package(tmp_path, with_manifest=False)
+    (pkg / drill_file).write_text(NO_HOLES, encoding="utf-8")
+    write_manifest(pkg)
+    result = m.verify_fab_package(pkg, board_path=board)
+    assert {i["code"] for i in result["issues"]} == codes
+    assert result["verdict"] == ("FAIL" if codes else "PASS")
+
+
+def test_verify_fab_package_counts_vias_as_plated_holes(tmp_path):
+    board = write_board(tmp_path)
+    text = board.read_text(encoding="utf-8").rstrip()[:-1]
+    via = '(via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")))'
+    board.write_text(text + via, encoding="utf-8")
+    pkg = standard_package(tmp_path, with_manifest=False)
+    (pkg / "board-PTH.drl").write_text(NO_HOLES, encoding="utf-8")
+    write_manifest(pkg)
+    assert m.verify_fab_package(pkg, board_path=board)["verdict"] == "FAIL"
+
+
+def test_verify_fab_package_an_empty_drill_file_without_a_board_needs_a_look(tmp_path):
+    pkg = standard_package(tmp_path, with_manifest=False)
+    (pkg / "board-NPTH.drl").write_text(NO_HOLES, encoding="utf-8")
+    write_manifest(pkg)
+    result = m.verify_fab_package(pkg)
+    assert [(i["severity"], i["code"]) for i in result["issues"]] == [
+        ("warning", "drill_without_holes")
+    ]
 
 
 def test_verify_fab_package_gerber_header_sanity(tmp_path):

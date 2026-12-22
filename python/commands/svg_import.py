@@ -12,6 +12,9 @@ Supported SVG elements:
   <polygon> / <polyline>  → direct point list
   <g> with transform       → nested group transforms are applied
 
+Holes follow the SVG fill rule and stay open. Strokes are not drawn: a filled
+import leaves out shapes that have a stroke but no fill, and says so.
+
 SVG coordinate system: Y increases downward (same as KiCAD mm), so no Y-flip needed.
 """
 
@@ -21,7 +24,7 @@ import os
 import re
 import uuid
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 logger = logging.getLogger("kicad_interface")
 
@@ -30,6 +33,15 @@ logger = logging.getLogger("kicad_interface")
 # ---------------------------------------------------------------------------
 Point = Tuple[float, float]
 Polygon = List[Point]
+
+
+class Shape(NamedTuple):
+    """What one SVG element draws."""
+
+    outlines: List[Polygon]
+    evenodd: bool  # fill rule; else nonzero
+    filled: bool  # False: a stroke only
+
 
 # ---------------------------------------------------------------------------
 # SVG path tokenizer
@@ -395,12 +407,24 @@ def _identity() -> List[List[float]]:
     return [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
 
 
-def _extract_polygons_from_element(el: ET.Element, parent_mat: List[List[float]]) -> List[Polygon]:
-    """Recursively extract all polygons from an SVG element tree."""
+def _paint(el: ET.Element) -> Dict[str, str]:
+    """The element's own paint properties; its ``style`` wins over its attributes."""
+    names = ("display", "visibility", "fill", "fill-rule", "stroke")
+    own = {name: value for name in names if (value := _get_attr(el, name)) is not None}
+    for declaration in (_get_attr(el, "style") or "").split(";"):
+        name, colon, value = declaration.partition(":")
+        if colon and name.strip() in names:
+            own[name.strip()] = value.strip()
+    return own
+
+
+def _extract_shapes(
+    el: ET.Element, parent_mat: List[List[float]], parent_paint: Dict[str, str]
+) -> List[Shape]:
+    """Recursively extract everything visible from an SVG element tree."""
     tag = _tag(el)
-    display = _get_attr(el, "display", "inline")
-    visibility = _get_attr(el, "visibility", "visible")
-    if display == "none" or visibility == "hidden":
+    paint = {**parent_paint, **_paint(el)}
+    if paint.get("display") == "none" or paint.get("visibility") == "hidden":
         return []
 
     # Accumulate transform
@@ -411,13 +435,11 @@ def _extract_polygons_from_element(el: ET.Element, parent_mat: List[List[float]]
     else:
         mat = parent_mat
 
-    result: List[Polygon] = []
-
     if tag == "g" or tag == "svg":
-        for child in el:
-            result.extend(_extract_polygons_from_element(child, mat))
+        return [shape for child in el for shape in _extract_shapes(child, mat, paint)]
 
-    elif tag == "path":
+    result: List[Polygon] = []
+    if tag == "path":
         d = _get_attr(el, "d", "")
         if d:
             tokens = _tokenize_path(d)
@@ -483,7 +505,112 @@ def _extract_polygons_from_element(el: ET.Element, parent_mat: List[List[float]]
         pts = [(x1, y1), (x2, y2)]
         result.append(_apply_transform(pts, mat))
 
-    return result
+    invisible = ("none", "transparent")
+    filled = tag != "line" and paint.get("fill") not in invisible
+    if not result or not (filled or paint.get("stroke", "none") not in invisible):
+        return []
+    return [Shape(result, paint.get("fill-rule") == "evenodd", filled)]
+
+
+# ---------------------------------------------------------------------------
+# Fill rule and holes
+# ---------------------------------------------------------------------------
+def _direction(outline: Polygon) -> int:
+    """1 or -1 for the way the outline runs, 0 if it encloses nothing."""
+    pairs = zip(outline, outline[1:] + outline[:1])
+    doubled = sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in pairs)
+    return (doubled > 0) - (doubled < 0)
+
+
+def _is_inside(point: Point, outline: Polygon) -> Optional[bool]:
+    """Whether *outline* goes around *point*; None if the point lies on it."""
+    x, y = point
+    turns = 0
+    for (x1, y1), (x2, y2) in zip(outline, outline[1:] + outline[:1]):
+        side = (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1)
+        if abs(side) <= 1e-9 * (abs(x2 - x1) + abs(y2 - y1)):
+            if min(x1, x2) <= x <= max(x1, x2) and min(y1, y2) <= y <= max(y1, y2):
+                return None
+        if (y1 <= y) != (y2 <= y) and (side > 0) == (y2 > y1):
+            turns += 1 if y2 > y1 else -1
+    return turns != 0
+
+
+def _samples(outline: Polygon, most: int = 64) -> Polygon:
+    """Points spread over the outline: its corners and the middles between them."""
+    pairs = zip(outline, outline[1:] + outline[:1])
+    points = [p for a, b in pairs for p in (a, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))]
+    return points[:: max(1, len(points) // most)]
+
+
+def _join_holes(shape: Shape) -> Tuple[List[Polygon], int, bool]:
+    """The painted areas of a filled shape, one outline each, by its fill rule.
+
+    Returns them with the number of holes and whether outlines cross in a way
+    that one outline per area cannot show. Crossing is judged from samples.
+    """
+    outlines = shape.outlines
+    if len(outlines) == 1:
+        return outlines, 0, False
+    outlines = [o[:-1] if o[0] == o[-1] else o for o in outlines]
+    ways = [_direction(o) for o in outlines]
+    boxes = [_bounding_box([o]) for o in outlines]
+    crossing = False
+    around: List[List[int]] = []  # per outline: the outlines it lies in
+    for i, outline in enumerate(outlines):
+        around.append([])
+        for k, other in enumerate(outlines):
+            a, b = boxes[i], boxes[k]
+            if k == i or a[0] >= b[2] or a[2] <= b[0] or a[1] >= b[3] or a[3] <= b[1]:
+                continue
+            sides = {_is_inside(p, other) for p in _samples(outline)} - {None}
+            if sides == {True}:
+                around[i].append(k)
+            elif len(sides) == 2 and (shape.evenodd or ways[i] != ways[k]):
+                crossing = True
+
+    areas: Dict[int, List[Polygon]] = {}  # outer outline -> its holes
+    holes = []
+    for i in range(len(outlines)):
+        if shape.evenodd:
+            outside = len(around[i]) % 2 == 1
+            inside = not outside
+        else:
+            turns = sum(ways[k] for k in around[i])
+            outside, inside = turns != 0, turns + ways[i] != 0
+        if inside and not outside:
+            areas[i] = []
+        elif outside and not inside:
+            holes.append(i)
+    for hole in holes:
+        # Of the painted areas around it, the one that lies in the most outlines.
+        parent = max((k for k in around[hole] if k in areas), key=lambda k: len(around[k]))
+        same_way = ways[parent] == ways[hole]
+        areas[parent].append(outlines[hole][::-1] if same_way else outlines[hole])
+    return [_cut_in(outlines[i], cuts) for i, cuts in areas.items()], len(holes), crossing
+
+
+def _cut_in(outline: Polygon, holes: List[Polygon]) -> Polygon:
+    """*outline* with every hole joined in by a slit of zero width.
+
+    Each slit runs from the hole's leftmost point straight left to the nearest
+    edge. Going through the holes from left to right, that edge belongs to the
+    outline or to a hole that is already joined.
+    """
+    for hole in sorted(holes, key=min):
+        start = hole.index(min(hole))
+        x, y = hole[start]
+        cuts = []
+        for i, ((x1, y1), (x2, y2)) in enumerate(zip(outline, outline[1:] + outline[:1])):
+            if (y1 <= y) != (y2 <= y):
+                cut = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+                if cut <= x:
+                    cuts.append((cut, i))
+        cut, i = max(cuts)
+        bridge = (cut, y)
+        joined = [bridge, *hole[start:], *hole[: start + 1], bridge]
+        outline = outline[: i + 1] + joined + outline[i + 1 :]
+    return [p for i, p in enumerate(outline) if p != outline[i - 1]]
 
 
 # ---------------------------------------------------------------------------
@@ -558,7 +685,7 @@ def import_svg_to_pcb(
         filled:       Fill polygons (True) or outline only (False)
 
     Returns:
-        dict with keys: success, message, polygon_count
+        dict with keys: success, message, polygon_count, hole_count, warnings
     """
     if not os.path.exists(pcb_path):
         return {"success": False, "message": f"PCB file not found: {pcb_path}"}
@@ -585,14 +712,31 @@ def import_svg_to_pcb(
         if svg_w == 0 or svg_h == 0:
             return {"success": False, "message": "SVG has zero width or height"}
 
-        # --- 2. Extract all polygons ---
-        polygons = _extract_polygons_from_element(root, _identity())
+        # --- 2. Extract all shapes ---
+        shapes = _extract_shapes(root, _identity(), {})
+        warnings = []
+        if filled:
+            strokes = sum(not shape.filled for shape in shapes)
+            shapes = [shape for shape in shapes if shape.filled]
+            if strokes:
+                warnings.append(
+                    f"{strokes} shape{'s' if strokes > 1 else ''} drawn as lines without a fill "
+                    "left out: turn the strokes into outlines first (Inkscape: Path > Stroke to Path)"
+                )
+        if any(
+            re.search(r"fill|display", el.text or "") for el in root.iter() if _tag(el) == "style"
+        ):
+            warnings.append(
+                "The file sets fills in a <style> element, which is not read: check that holes are "
+                "open and nothing hidden is drawn"
+            )
 
-        if not polygons:
-            return {"success": False, "message": "No drawable shapes found in SVG"}
+        if not shapes:
+            message = "No drawable shapes found in SVG"
+            return {"success": False, "message": ". ".join([message, *warnings])}
 
-        # --- 3. Compute bounding box of extracted polygons ---
-        bx_min, by_min, bx_max, by_max = _bounding_box(polygons)
+        # --- 3. Compute bounding box of extracted shapes ---
+        bx_min, by_min, bx_max, by_max = _bounding_box([o for s in shapes for o in s.outlines])
         poly_w = bx_max - bx_min
         poly_h = by_max - by_min
 
@@ -604,13 +748,22 @@ def import_svg_to_pcb(
         height_mm = poly_h * scale
 
         scaled: List[Polygon] = []
-        for poly in polygons:
-            pts: List[Point] = []
-            for px, py in poly:
-                nx = x_mm + (px - bx_min) * scale
-                ny = y_mm + (py - by_min) * scale
-                pts.append((nx, ny))
-            scaled.append(pts)
+        hole_count = crossings = 0
+        for shape in shapes:
+            outlines = [
+                [(x_mm + (px - bx_min) * scale, y_mm + (py - by_min) * scale) for px, py in outline]
+                for outline in shape.outlines
+            ]
+            if filled:
+                outlines, holes, crossing = _join_holes(shape._replace(outlines=outlines))
+                hole_count += holes
+                crossings += crossing
+            scaled.extend(outlines)
+        if crossings:
+            warnings.append(
+                f"{crossings} shape{'s have' if crossings > 1 else ' has'} outlines that cross each "
+                "other, where SVG leaves gaps this import cannot show: check the result"
+            )
 
         # --- 5. Build gr_poly strings ---
         gr_lines = []
@@ -649,6 +802,8 @@ def import_svg_to_pcb(
                 f"Logo size: {width_mm:.2f} × {height_mm:.2f} mm at ({x_mm}, {y_mm})."
             ),
             "polygon_count": len(gr_lines),
+            "hole_count": hole_count,
+            "warnings": warnings,
             "logo_width_mm": round(width_mm, 4),
             "logo_height_mm": round(height_mm, 4),
             "position": {"x": x_mm, "y": y_mm},

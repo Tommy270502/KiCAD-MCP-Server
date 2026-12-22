@@ -112,7 +112,9 @@ class TestWireManagerAddText:
         WireManager.add_text(sch, "Centered", [50.0, 50.0], justify="center")
 
         content = sch.read_text(encoding="utf-8")
-        assert "(justify center bottom)" in content
+        # KiCad has no "center" token: a sheet containing one fails to load.
+        assert "(justify bottom)" in content
+        assert WireManager.list_texts(sch)[0]["justify"] == "center"
 
     def test_custom_font_size(self, tmp_path):
         from commands.wire_manager import WireManager

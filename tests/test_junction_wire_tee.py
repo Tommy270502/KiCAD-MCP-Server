@@ -122,6 +122,14 @@ def test_a_pin_sitting_mid_wire_is_not_dotted():
     assert WireManager.sync_junctions(data) == (0, 0)
 
 
+def test_a_junction_connecting_a_pin_mid_wire_is_kept():
+    # With a junction on it, KiCad does connect that pin. Removing the junction
+    # as stale cut the connection on the next edit anywhere on the sheet.
+    data = sexpdata.loads(_sch(_wire(1, 95, 100, 110, 100) + _junction(101.27, 100), SYMBOLS))
+    assert WireManager.sync_junctions(data) == (0, 0)
+    assert _junctions(data) == [(101.27, 100.0)]
+
+
 def test_diagonal_tee():
     data = sexpdata.loads(_sch(_wire(1, 100, 100, 120, 120) + _wire(2, 110, 110, 130, 100)))
     assert WireManager.sync_junctions(data) == (1, 0)
@@ -167,6 +175,21 @@ def test_kicad_connects_the_tee_after_sync(tmp_path):
     sch = tmp_path / "p.kicad_sch"
     sch.write_text(_sch(TEE, SYMBOLS))
     assert not _kicad_joins_r1_r2(sch)  # KiCad leaves the T open without a junction
+
+    data = sexpdata.loads(sch.read_text())
+    WireManager.sync_junctions(data)
+    sch.write_text(sexpdata.dumps(data))
+    assert _kicad_joins_r1_r2(sch)
+
+
+@pytest.mark.integration
+def test_kicad_keeps_a_dotted_pin_connected_after_sync(tmp_path):
+    if not shutil.which("kicad-cli"):
+        pytest.skip("needs kicad-cli")
+    sch = tmp_path / "p.kicad_sch"
+    # One wire from above R1 pin 2 down to R2 pin 2, dotted on R1 pin 2.
+    sch.write_text(_sch(_wire(1, 101.27, 90, 101.27, 130) + _junction(101.27, 100), SYMBOLS))
+    assert _kicad_joins_r1_r2(sch)
 
     data = sexpdata.loads(sch.read_text())
     WireManager.sync_junctions(data)

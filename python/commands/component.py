@@ -759,11 +759,29 @@ class ComponentCommands(PlacementOptimizerCommands):
             logger.error(f"Error editing component: {str(e)}")
             return {"success": False, "message": "Failed to edit component", "errorDetails": str(e)}
 
+    @staticmethod
+    def footprint_type_problem(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The error response for a set_footprint_type request that asks for nothing valid."""
+        types = ("smd", "through_hole", "unspecified")
+        flags = ("exclude_from_pos_files", "exclude_from_bom", "not_in_schematic")
+        if params.get("type") is None:
+            if any(flag in params for flag in flags):
+                return None
+            details = f"give type ({', '.join(types)}) and/or one of {', '.join(flags)}"
+            return {"success": False, "message": "Nothing to change", "errorDetails": details}
+        if params["type"] in types:
+            return None
+        return {
+            "success": False,
+            "message": "Invalid type",
+            "errorDetails": f"type must be one of: {', '.join(types)}",
+        }
+
     def set_footprint_type(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Set the placement type and exclusion flags of an existing PCB footprint.
+        """Set the placement type and/or exclusion flags of an existing PCB footprint.
 
         The placement type controls whether a footprint appears in pick-and-place
-        (.pos) output files. KiCAD recognises three types:
+        (.pos) output files. Omit it to keep the current one. KiCAD recognises three types:
           - ``through_hole``  — PTH component (through-hole)
           - ``smd``           — SMD component (surface-mount)
           - ``unspecified``   — neither bit set (default for manually-placed items)
@@ -791,12 +809,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "message": "Missing reference",
                     "errorDetails": "reference parameter is required",
                 }
-            if fp_type not in ("smd", "through_hole", "unspecified"):
-                return {
-                    "success": False,
-                    "message": "Invalid type",
-                    "errorDetails": "type must be one of: smd, through_hole, unspecified",
-                }
+            problem = self.footprint_type_problem(params)
+            if problem:
+                return problem
 
             # Find the footprint
             module = self.board.FindFootprintByReference(reference)
@@ -809,14 +824,15 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             # --- Placement type (mutually exclusive bits) ---
             # Read current attributes, clear both type bits, then set the new one.
-            attrs = module.GetAttributes()
-            attrs &= ~(pcbnew.FP_THROUGH_HOLE | pcbnew.FP_SMD)
-            if fp_type == "through_hole":
-                attrs |= pcbnew.FP_THROUGH_HOLE
-            elif fp_type == "smd":
-                attrs |= pcbnew.FP_SMD
-            # "unspecified" leaves both bits clear
-            module.SetAttributes(attrs)
+            if fp_type is not None:
+                attrs = module.GetAttributes()
+                attrs &= ~(pcbnew.FP_THROUGH_HOLE | pcbnew.FP_SMD)
+                if fp_type == "through_hole":
+                    attrs |= pcbnew.FP_THROUGH_HOLE
+                elif fp_type == "smd":
+                    attrs |= pcbnew.FP_SMD
+                # "unspecified" leaves both bits clear
+                module.SetAttributes(attrs)
 
             # --- Optional exclusion flags ---
             # Use the dedicated setters so we don't have to manage bit masks manually.
@@ -2245,7 +2261,8 @@ class ComponentCommands(PlacementOptimizerCommands):
             ``{"success": True, "overlaps": [...], "boundary_violations": [...],
                 "summary": {...}}``
             Each overlap entry has ``{a, b, overlap_x_mm, overlap_y_mm,
-            overlap_area_mm2, bbox}``; each boundary entry has
+            overlap_area_mm2, estimated, bbox}``, estimated when one of the parts
+            has no courtyard and counts with its box; each boundary entry has
             ``{ref, bbox, exceeds: {top, bottom, left, right} in mm}``.
         """
         try:
@@ -2296,18 +2313,21 @@ class ComponentCommands(PlacementOptimizerCommands):
                 if margin_mm:
                     bbox = self._expand_box(bbox, margin_mm)
                     boxes = [self._expand_box(b, margin_mm) for b in boxes]
-                entries.append((ref, bbox, boxes))
+                shapes = self._footprint_courtyard_shapes(fp, virtual.get(ref), margin_mm)
+                entries.append((ref, bbox, boxes, shapes))
 
-            # Pairwise overlap (AABB intersect — matches KiCad DRC's
-            # courtyard-overlap detection model). Two footprints overlap when
-            # any outline box of one overlaps any outline box of the other;
-            # the largest such intersection is reported.
+            # Pairwise overlap, side by side of the board as KiCad's DRC does it.
+            # The boxes decide quickly; where two parts have a courtyard their
+            # shapes have the last word, because a turned or notched part does
+            # not fill its box. The largest intersection is reported.
             overlaps = []
             entries_sorted = sorted(entries, key=lambda e: e[0])
             for i in range(len(entries_sorted)):
-                a_ref, _, a_boxes = entries_sorted[i]
+                a_ref, _, a_boxes, a_shapes = entries_sorted[i]
                 for j in range(i + 1, len(entries_sorted)):
-                    b_ref, _, b_boxes = entries_sorted[j]
+                    b_ref, _, b_boxes, b_shapes = entries_sorted[j]
+                    if not set(a_shapes) & set(b_shapes):
+                        continue
                     hit = None
                     for a in a_boxes:
                         for b in b_boxes:
@@ -2318,18 +2338,26 @@ class ComponentCommands(PlacementOptimizerCommands):
                                     hit = (a, b, ox, oy)
                     if hit is not None:
                         a, b, ox, oy = hit
+                        area = ox * oy
+                        box = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+                        estimated = None in (*a_shapes.values(), *b_shapes.values())
+                        if not estimated:
+                            area, box = self._shared_courtyard(a_shapes, b_shapes)
+                            if not area:
+                                continue
                         overlaps.append(
                             {
                                 "a": a_ref,
                                 "b": b_ref,
-                                "overlap_x_mm": round(ox, 3),
-                                "overlap_y_mm": round(oy, 3),
-                                "overlap_area_mm2": round(ox * oy, 4),
+                                "overlap_x_mm": round(box[2] - box[0], 3),
+                                "overlap_y_mm": round(box[3] - box[1], 3),
+                                "overlap_area_mm2": round(area, 4),
+                                "estimated": estimated,
                                 "bbox": {
-                                    "x1": round(max(a[0], b[0]), 3),
-                                    "y1": round(max(a[1], b[1]), 3),
-                                    "x2": round(min(a[2], b[2]), 3),
-                                    "y2": round(min(a[3], b[3]), 3),
+                                    "x1": round(box[0], 3),
+                                    "y1": round(box[1], 3),
+                                    "x2": round(box[2], 3),
+                                    "y2": round(box[3], 3),
                                     "unit": "mm",
                                 },
                             }
@@ -2339,7 +2367,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             boundary_violations = []
             if include_boundary and outline_bbox is not None:
                 ox1, oy1, ox2, oy2 = outline_bbox
-                for ref, bbox, _ in entries_sorted:
+                for ref, bbox, _, _ in entries_sorted:
                     x1, y1, x2, y2 = bbox
                     exceeds = {}
                     if x1 < ox1 - 1e-6:
@@ -2788,12 +2816,56 @@ class ComponentCommands(PlacementOptimizerCommands):
                 continue
         if bbox_nm is None:
             try:
-                box = fp.GetBoundingBox()
+                box = fp.GetBoundingBox(False)  # False: without texts
                 bbox_nm = (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
             except Exception:
                 return None
 
         return self._reanchor_box(fp, tuple(self._nm_to_mm(v) for v in bbox_nm), override_pos)
+
+    def _footprint_courtyard_shapes(self, fp, override_pos, margin_mm):
+        """The board sides a part takes up room on: ``{layer: its courtyard there}``.
+
+        The shape is a pcbnew SHAPE_POLY_SET at the (virtual) position, or None
+        for a part without a courtyard, which counts with the box of its pads
+        and drawings on its own side, and with through-hole pads on both.
+        Empty for artwork: no courtyard and no pads.
+        """
+        shapes = {}
+        for layer in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
+            courtyard = fp.GetCourtyard(layer)
+            if courtyard is None or courtyard.OutlineCount() == 0:
+                continue
+            shape = pcbnew.SHAPE_POLY_SET(courtyard)
+            if override_pos is not None:
+                here = fp.GetPosition()
+                if len(override_pos) == 3:
+                    turn = float(override_pos[2]) - fp.GetOrientationDegrees()
+                    shape.Rotate(pcbnew.EDA_ANGLE(turn, pcbnew.DEGREES_T), here)
+                x, y = (pcbnew.FromMM(float(v)) for v in override_pos[:2])
+                shape.Move(pcbnew.VECTOR2I(x - here.x, y - here.y))
+            if margin_mm:
+                corners = pcbnew.CORNER_STRATEGY_ALLOW_ACUTE_CORNERS
+                shape.Inflate(pcbnew.FromMM(margin_mm), corners, pcbnew.FromMM(0.005))
+            shapes[layer] = shape
+        if shapes or fp.GetPadCount() == 0:
+            return shapes
+        if fp.HasThroughHolePads():
+            return {pcbnew.F_CrtYd: None, pcbnew.B_CrtYd: None}
+        return {pcbnew.B_CrtYd if fp.IsFlipped() else pcbnew.F_CrtYd: None}
+
+    def _shared_courtyard(self, a_shapes, b_shapes):
+        """The largest area two parts share on one side, as ``(mm2, box in mm)``."""
+        best = (0.0, None)
+        for layer in set(a_shapes) & set(b_shapes):
+            shared = pcbnew.SHAPE_POLY_SET(a_shapes[layer])
+            shared.BooleanIntersection(b_shapes[layer])
+            area = shared.Area() / 1e12
+            if area > max(best[0], 1e-6):  # rounding leaves slivers where parts touch
+                box = shared.BBox()
+                sides = (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
+                best = (area, tuple(self._nm_to_mm(v) for v in sides))
+        return best
 
     def _footprint_courtyard_outline_boxes(self, fp, override_pos):
         """Return one courtyard box per outline, in mm, or None.

@@ -25,8 +25,10 @@ import sexpdata
 from commands.library_schematic import LibraryManager as SchematicLibraryManager
 from commands.schematic import SchematicLoadError, SchematicManager
 from commands.schematic_paper import normalize_paper, set_paper
+from commands.schematic_part_flags import read_flags, requested_flags, set_flags
 from commands.wire_manager import WireManager
 from utils.board_items import clone_footprint
+from utils.erc_report import read_erc_report
 from utils.interactive_schematic import reload_kicad_schematic
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.power_reference import resolve_placement_reference
@@ -375,6 +377,12 @@ class SchematicHandlersMixin:
                     if (placed_x, placed_y) != (x, y):
                         response["snapped"] = True
                         response["requested_at"] = {"x": x, "y": y}
+                from commands.schematic_analysis import open_pin_warnings, open_pins_on_wires
+
+                open_pins = open_pins_on_wires(schematic_file, references={reference})
+                if open_pins:
+                    response["pinsPassedOver"] = open_pins
+                    response["warnings"] = open_pin_warnings(open_pins)
             except Exception:
                 pass  # Best-effort read; the component was placed successfully.
             return response
@@ -742,7 +750,8 @@ class SchematicHandlersMixin:
         Supports updating the standard fields (footprint / value / reference rename),
         repositioning field labels, and managing **arbitrary custom properties**
         (MPN, Manufacturer, Distributor part numbers, Voltage, Dielectric, Tolerance,
-        LCSC, etc.) used by BOM/CPL exporters and JLCPCB / Digi-Key sourcing.
+        LCSC, etc.) used by BOM/CPL exporters and JLCPCB / Digi-Key sourcing, and
+        the part's flags (dnp, inBom, onBoard, inPosFiles, excludeFromSim).
 
         Uses text-based in-place editing — preserves position, UUID, and all
         unrelated fields.
@@ -763,6 +772,10 @@ class SchematicHandlersMixin:
             properties = params.get("properties")
             # list[str]: ["OldField"] — protected built-ins are rejected
             remove_properties = params.get("removeProperties")
+            try:
+                flags = requested_flags(params)
+            except ValueError as ve:
+                return {"success": False, "message": str(ve)}
 
             if not schematic_path:
                 return {"success": False, "message": "schematicPath is required"}
@@ -770,6 +783,7 @@ class SchematicHandlersMixin:
                 return {"success": False, "message": "reference is required"}
             if not any(
                 [
+                    flags,
                     new_footprint is not None,
                     new_value is not None,
                     new_reference is not None,
@@ -782,7 +796,8 @@ class SchematicHandlersMixin:
                     "success": False,
                     "message": (
                         "At least one of footprint, value, newReference, fieldPositions, "
-                        "properties, or removeProperties must be provided"
+                        "properties, removeProperties, dnp, inBom, onBoard, inPosFiles, or "
+                        "excludeFromSim must be provided"
                     ),
                 }
 
@@ -807,6 +822,11 @@ class SchematicHandlersMixin:
 
             with open(sch_file, "r", encoding="utf-8") as f:
                 content = f.read()
+            if flags:
+                try:
+                    content = set_flags(content, reference, flags)
+                except ValueError as ve:
+                    return {"success": False, "message": str(ve)}
 
             # Skip lib_symbols section
             lib_sym_pos = content.find("(lib_symbols")
@@ -991,6 +1011,8 @@ class SchematicHandlersMixin:
                 changes["propertiesUpdated"] = properties_updated
             if properties_removed:
                 changes["propertiesRemoved"] = properties_removed
+            if flags:
+                changes["flags"] = flags
 
             logger.info(f"Edited schematic component {reference}: {changes}")
             self._reload_kicad_schematic()
@@ -1173,6 +1195,7 @@ class SchematicHandlersMixin:
                 "reference": reference,
                 "position": comp_pos,
                 "fields": fields,
+                "flags": read_flags(content, block_text),
             }
 
         except Exception as e:
@@ -1219,6 +1242,7 @@ class SchematicHandlersMixin:
                 "end": {"position": list(points[-1]), "snapped": False},
             }
             if snap_to_pins:
+                from commands.schematic_analysis import points_on_wires
                 from commands.pin_locator import PinLocator
 
                 locator = PinLocator()
@@ -1251,10 +1275,20 @@ class SchematicHandlersMixin:
                             best = (ref, pin_num, coords, dist)
                     return best
 
-                for label, index in (("start", 0), ("end", -1)):
+                # An end on another wire is a branch: it gets a junction dot and
+                # is no more floating than an end on a pin.
+                joins_start, joins_end = points_on_wires(sch_path, [points[0], points[-1]])
+
+                for label, index, joins_wire in (
+                    ("start", 0, joins_start),
+                    ("end", -1, joins_end),
+                ):
                     requested = points[index]
                     info = endpoints[label]
                     match = find_nearest_pin(requested)
+                    if joins_wire and (match is None or match[3] > snap_tolerance):
+                        info["joinsWire"] = True
+                        continue
                     if match is None:
                         warnings.append(
                             f"{label} point [{requested[0]}, {requested[1]}] was not snapped: "
@@ -1308,6 +1342,10 @@ class SchematicHandlersMixin:
                 )
 
             if success:
+                from commands.schematic_analysis import open_pin_warnings, open_pins_on_wires
+
+                passed_over = open_pins_on_wires(Path(schematic_path), waypoints=points)
+                warnings.extend(open_pin_warnings(passed_over))
                 message = "Wire added successfully"
                 if snapped_info:
                     message += "; " + "; ".join(snapped_info)
@@ -1319,6 +1357,8 @@ class SchematicHandlersMixin:
                     "message": message,
                     "endpoints": endpoints,
                 }
+                if passed_over:
+                    result["pinsPassedOver"] = passed_over
                 if warnings:
                     result["warnings"] = warnings
                 return result
@@ -2995,8 +3035,7 @@ class SchematicHandlersMixin:
                         "errorDetails": result.stderr,
                     }
 
-                with open(json_output, "r", encoding="utf-8") as f:
-                    erc_data = json.load(f)
+                erc_data = read_erc_report(json_output_p)
 
                 violations = []
                 severity_counts = {"error": 0, "warning": 0, "info": 0}
@@ -3836,6 +3875,7 @@ class SchematicHandlersMixin:
                     logger.warning(f"could not set field {name!r} on {ref}: {exc}")
             for flag, getter, setter in (
                 ("exclude_from_bom", "IsExcludedFromBOM", "SetExcludedFromBOM"),
+                ("exclude_from_pos_files", "IsExcludedFromPosFiles", "SetExcludedFromPosFiles"),
                 ("dnp", "IsDNP", "SetDNP"),
             ):
                 if flag in comp and hasattr(fp, setter):
@@ -3915,6 +3955,7 @@ class SchematicHandlersMixin:
             self._copy_field_layout(old, new)
             for flag, getter, setter in (
                 ("exclude_from_bom", "IsExcludedFromBOM", "SetExcludedFromBOM"),
+                ("exclude_from_pos_files", "IsExcludedFromPosFiles", "SetExcludedFromPosFiles"),
                 ("dnp", "IsDNP", "SetDNP"),
             ):
                 if hasattr(old, getter) and hasattr(new, setter):

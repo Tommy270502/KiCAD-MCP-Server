@@ -123,6 +123,16 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .string()
         .optional()
         .describe('Via type. Only "through" (the default) is supported; other types are refused'),
+      size: z
+        .number()
+        .positive()
+        .optional()
+        .describe("Via diameter in mm (default: the board's current via size)"),
+      drill: z
+        .number()
+        .positive()
+        .optional()
+        .describe("Drill diameter in mm (default: the board's current via drill)"),
     },
     async (args: any) => {
       const result = await callKicadScript("add_via", args);

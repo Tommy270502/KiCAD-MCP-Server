@@ -4,8 +4,8 @@ Schematic field-placement commands.
 Tools:
   - set_schematic_property_position:          move one Reference/Value field
   - batch_set_schematic_property_positions:   move many fields in one file read/write
-  - autoplace_schematic_fields:               auto-position Ref/Value fields outside the
-                                              component body and any attached net labels
+  - autoplace_schematic_fields:               auto-position Ref/Value fields beside each part,
+                                              clear of wires, labels and other parts
 
 This module is self-contained: it gathers the enriched component/label data it needs
 (body bounding boxes, field positions, pin tips) directly from the schematic + PinLocator,
@@ -18,9 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from commands.pin_locator import PinLocator
 from commands.schematic import SchematicLoadError, SchematicManager
-from commands.schematic_text_metrics import field_bbox as shared_field_bbox
-from commands.schematic_text_metrics import label_bbox as shared_label_bbox
-from commands.schematic_text_metrics import text_height as shared_text_height
+from commands.schematic_field_placer import place_names
 from commands.schematic_text_utils import (
     _extract_property_justify,
     _extract_property_position,
@@ -121,15 +119,6 @@ def _gather_labels(schematic) -> List[Dict[str, Any]]:
                 }
             )
     return labels
-
-
-def _bbox_overlaps(a, b, margin=0.0):
-    return (
-        a["x_min"] - margin < b["x_max"]
-        and a["x_max"] + margin > b["x_min"]
-        and a["y_min"] - margin < b["y_max"]
-        and a["y_max"] + margin > b["y_min"]
-    )
 
 
 def _resolve_and_move_property(
@@ -374,11 +363,11 @@ class SchematicFieldLayoutCommands:
             return {"success": False, "message": str(e)}
 
     def autoplace_schematic_fields(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Re-position Reference and Value fields outside the body and any attached net labels."""
+        """Put Reference and Value beside each part, clear of wires, labels and other parts."""
         logger.info("Auto-placing schematic fields")
         try:
             schematic_path = params.get("schematicPath")
-            references_filter = params.get("references")
+            references = params.get("references")
             clearance = float(params.get("clearance", _GRID))
 
             if not schematic_path:
@@ -386,225 +375,32 @@ class SchematicFieldLayoutCommands:
             sch_path = Path(schematic_path)
             if not sch_path.exists():
                 return {"success": False, "message": f"Schematic not found: {schematic_path}"}
-
-            def snap(val):
-                return round(round(val / _GRID) * _GRID, 4)
-
-            # Text sizes come from schematic_text_metrics, shared with the
-            # declutter and legibility tools; the 1 mm margin keeps labels apart.
-            def label_bbox(lx, ly, angle, name):
-                return shared_label_bbox(lx, ly, angle, name, margin=1.0)
-
-            def union(bb, other):
-                return {
-                    "x_min": min(bb["x_min"], other["x_min"]),
-                    "y_min": min(bb["y_min"], other["y_min"]),
-                    "x_max": max(bb["x_max"], other["x_max"]),
-                    "y_max": max(bb["y_max"], other["y_max"]),
-                }
-
-            def field_bbox(fx, fy, text):
-                return shared_field_bbox(fx, fy, text)
-
             try:
-                schematic = SchematicManager.load_schematic(schematic_path)
+                SchematicManager.load_schematic(schematic_path)
             except SchematicLoadError as e:
                 return e.to_response()
-            raw_content = sch_path.read_text(encoding="utf-8")
-            locator = PinLocator()
 
-            components = _gather_components(schematic, sch_path, raw_content, locator)
-            if references_filter:
-                components = [c for c in components if c["reference"] in references_filter]
-            net_labels = [
-                lb for lb in _gather_labels(schematic) if lb.get("type") in ("net", "global")
-            ]
-
-            comp_ext_bboxes: Dict[str, Dict[str, float]] = {}
-            comp_pin_map: Dict[str, Dict[str, Any]] = {}
-
-            for comp in components:
-                ref = comp["reference"]
-                cx, cy = comp["position"]["x"], comp["position"]["y"]
-                body_bb = comp.get("body_bbox") or {
-                    "x_min": cx - 2.54,
-                    "y_min": cy - 2.54,
-                    "x_max": cx + 2.54,
-                    "y_max": cy + 2.54,
-                }
-                ext_bb = dict(body_bb)
-
-                all_pins: Dict[str, Any] = {}
-                for p in comp.get("pins", []):
-                    pnum = str(p.get("number", p.get("name", "")))
-                    px = p.get("x", p.get("position", {}).get("x", cx))
-                    py = p.get("y", p.get("position", {}).get("y", cy))
-                    all_pins[pnum] = [float(px), float(py)]
-                if not all_pins:
-                    all_pins = locator.get_all_symbol_pins(sch_path, ref) or {}
-                comp_pin_map[ref] = all_pins
-
-                for lbl in net_labels:
-                    lx, ly = lbl["position"]["x"], lbl["position"]["y"]
-                    for pin_coords in all_pins.values():
-                        px = (
-                            pin_coords[0]
-                            if isinstance(pin_coords, (list, tuple))
-                            else pin_coords["x"]
-                        )
-                        py = (
-                            pin_coords[1]
-                            if isinstance(pin_coords, (list, tuple))
-                            else pin_coords["y"]
-                        )
-                        if abs(lx - px) < 0.6 and abs(ly - py) < 0.6:
-                            ext_bb = union(
-                                ext_bb, label_bbox(lx, ly, lbl.get("angle", 0), lbl.get("name", ""))
-                            )
-                            break
-                comp_ext_bboxes[ref] = ext_bb
-
-            updates: List[Dict[str, Any]] = []
-            placed_field_bboxes: List[Dict[str, float]] = []
-
-            def has_collision(ref_bb, val_bb, exclude_ref):
-                for other_ref, other_ext in comp_ext_bboxes.items():
-                    if other_ref == exclude_ref:
-                        continue
-                    if _bbox_overlaps(ref_bb, other_ext, 0.3) or _bbox_overlaps(
-                        val_bb, other_ext, 0.3
-                    ):
-                        return True
-                for fb in placed_field_bboxes:
-                    if _bbox_overlaps(ref_bb, fb, 0.2) or _bbox_overlaps(val_bb, fb, 0.2):
-                        return True
-                return False
-
-            for comp in components:
-                ref = comp["reference"]
-                lib_id = comp.get("libId", "")
-                if ref.startswith("#") or ref.startswith("_TEMPLATE"):
-                    continue
-                cx, cy = comp["position"]["x"], comp["position"]["y"]
-                val_text = comp.get("value", ref)
-
-                is_power = lib_id.startswith("kicad_power:") or lib_id.startswith("power:")
-                if is_power:
-                    ext_bb = dict(
-                        comp.get("body_bbox")
-                        or {
-                            "x_min": cx - 1.27,
-                            "y_min": cy - 1.27,
-                            "x_max": cx + 1.27,
-                            "y_max": cy + 1.27,
-                        }
-                    )
-                    num_pins = 0
-                else:
-                    ext_bb = comp_ext_bboxes[ref]
-                    num_pins = len(comp_pin_map[ref])
-
-                if num_pins == 2:
-                    coords = list(comp_pin_map[ref].values())
-                    p1x = (
-                        float(coords[0][0])
-                        if isinstance(coords[0], (list, tuple))
-                        else float(coords[0]["x"])
-                    )
-                    p1y = (
-                        float(coords[0][1])
-                        if isinstance(coords[0], (list, tuple))
-                        else float(coords[0]["y"])
-                    )
-                    p2x = (
-                        float(coords[1][0])
-                        if isinstance(coords[1], (list, tuple))
-                        else float(coords[1]["x"])
-                    )
-                    p2y = (
-                        float(coords[1][1])
-                        if isinstance(coords[1], (list, tuple))
-                        else float(coords[1]["y"])
-                    )
-                    sides = (
-                        ["right", "left", "above", "below"]
-                        if abs(p1y - p2y) > abs(p1x - p2x)
-                        else ["above", "below", "right", "left"]
-                    )
-                else:
-                    sides = ["above", "below", "right", "left"]
-
-                line_h = shared_text_height()
-
-                def try_side(side):
-                    half_ref_h = line_h / 2.0
-                    half_ref_w = max(len(ref), 1) * 0.75 / 2.0
-                    half_val_w = max(len(str(val_text)), 1) * 0.75 / 2.0
-                    stack = line_h
-                    if side == "above":
-                        ref_y = snap(ext_bb["y_min"] - half_ref_h - clearance)
-                        return cx, ref_y, cx, round(ref_y - stack, 4)
-                    if side == "below":
-                        ref_y = snap(ext_bb["y_max"] + half_ref_h + clearance)
-                        return cx, ref_y, cx, round(ref_y + stack, 4)
-                    if side == "right":
-                        x0 = ext_bb["x_max"] + clearance
-                        ref_y = snap(cy)
-                        return (
-                            snap(x0 + half_ref_w),
-                            ref_y,
-                            snap(x0 + half_val_w),
-                            round(ref_y + stack, 4),
-                        )
-                    x0 = ext_bb["x_min"] - clearance
-                    ref_y = snap(cy)
-                    return (
-                        snap(x0 - half_ref_w),
-                        ref_y,
-                        snap(x0 - half_val_w),
-                        round(ref_y + stack, 4),
-                    )
-
-                ref_x = ref_y = val_x = val_y = ref_bb = val_bb = None
-                for side in sides:
-                    rx, ry, vx, vy = try_side(side)
-                    rb, vb = field_bbox(rx, ry, ref), field_bbox(vx, vy, val_text)
-                    if not has_collision(rb, vb, ref):
-                        ref_x, ref_y, val_x, val_y, ref_bb, val_bb = rx, ry, vx, vy, rb, vb
-                        break
-                if ref_x is None:
-                    ref_x, ref_y, val_x, val_y = try_side(sides[0])
-                    ref_bb, val_bb = field_bbox(ref_x, ref_y, ref), field_bbox(
-                        val_x, val_y, val_text
-                    )
-
-                placed_field_bboxes.append(ref_bb)
-                placed_field_bboxes.append(val_bb)
-                # angle=0 is sheet-absolute horizontal; batch_set_schematic_property_positions
-                # converts it to each symbol's local frame (90° stored on 90°/270° parts).
-                updates.append(
-                    {"reference": ref, "property": "Reference", "x": ref_x, "y": ref_y, "angle": 0}
-                )
-                updates.append(
-                    {"reference": ref, "property": "Value", "x": val_x, "y": val_y, "angle": 0}
-                )
-
-            if not updates:
-                return {"success": True, "message": "No components to update.", "updated_count": 0}
-
-            batch_result = self.batch_set_schematic_property_positions(
-                {"schematicPath": schematic_path, "updates": updates}
+            placed = place_names(
+                sch_path, lambda ref, unit: not references or ref in references, clearance
             )
-            applied = batch_result.get("applied_count", 0)
-            failed = batch_result.get("failed_count", 0)
-            return {
-                "success": batch_result.get("success", False),
-                "message": f"Auto-placed fields for {applied // 2} component(s) "
-                f"({applied} fields updated{', ' + str(failed) + ' failed' if failed else ''}).",
-                "updated_count": applied,
-                "failed_count": failed,
-                "failed": batch_result.get("failed", []),
+            message = (
+                f"Auto-placed fields for {placed['parts']} component(s) "
+                f"({placed['fields']} fields updated)."
+            )
+            result = {
+                "success": True,
+                "message": message,
+                "updated_count": placed["fields"],
+                "failed_count": 0,
+                "failed": [],
             }
+            if placed["crowded"]:
+                result["crowded"] = placed["crowded"]
+                result["message"] += (
+                    f" No free place beside {', '.join(placed['crowded'])}: move these parts "
+                    "or their wires apart, then run this again."
+                )
+            return result
 
         except Exception as e:
             logger.error(f"Error in autoplace_schematic_fields: {e}")

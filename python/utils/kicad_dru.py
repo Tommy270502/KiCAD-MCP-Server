@@ -22,6 +22,7 @@ already edits ``.kicad_sch`` files (see ``schematic_text_utils.py``) rather
 than round-tripping them through a full S-expression reserializer.
 """
 
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -99,6 +100,38 @@ def build_layer_constraint_rule(
         ")",
     ]
     return "\n".join(lines)
+
+
+def build_edge_clearance_rule(net: str, clearance: float) -> Tuple[str, str]:
+    """Name and text of the rule that gives *net* its own copper-to-edge limit (mm).
+
+    It overrides the board's limit, up or down: KiCad follows the last rule that matches.
+    """
+    name = f"mcp_edge_clearance_{net}"
+    lines = [
+        f'(rule "{name}"',
+        f"  (condition \"A.NetName == '{net}'\")",
+        f"  (constraint edge_clearance (min {clearance:g}mm))",
+        ")",
+    ]
+    return name, "\n".join(lines)
+
+
+def build_trace_bend_rule(max_bend: float) -> Tuple[str, str]:
+    """Name and text of the rule that reports trace corners sharper than *max_bend* degrees.
+
+    KiCad measures the angle between the two traces, and a good 45 degree step can come
+    out as 134.9999. It also rounds the number in the rule to a whole one, so 134.5 would
+    act as 135 and report that step: hence the next whole angle below. Written with a
+    unit ("135deg"), KiCad ignores the rule without a word.
+    """
+    name = "mcp_trace_bend"
+    lines = [
+        f'(rule "{name}"',
+        f"  (constraint track_angle (min {math.floor(179.5 - max_bend)}))",
+        ")",
+    ]
+    return name, "\n".join(lines)
 
 
 def apply_layer_constraint_rule(dru_text: str, rule_name: str, rule_text: str) -> str:

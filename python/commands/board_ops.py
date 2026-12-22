@@ -36,7 +36,7 @@ import stat
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import sexpdata
 
@@ -258,8 +258,20 @@ def _write_verified(board_path: Path, new_text: str) -> Optional[str]:
                 pass
 
 
+def _nets_in_use(board: Any) -> Set[str]:
+    """Names of the nets that pads, tracks, vias and zones name themselves."""
+    items = [n for tag in ("segment", "arc", "via", "zone") for n in q.top_level(board, tag)]
+    for footprint in q.top_level(board, "footprint"):
+        items += q.children(footprint, "pad")
+    return {name for name in (_net_ref(item)[1] for item in items) if name}
+
+
 def _net_table(board: Any) -> Tuple[Dict[int, str], Dict[str, Optional[int]]]:
-    """Build code->name and name->code maps from top-level ``(net ...)`` entries."""
+    """Build code->name and name->code maps from top-level ``(net ...)`` entries.
+
+    KiCad 10 writes no such entries: every item names its net itself, so the
+    names come from the items and have no code.
+    """
     code_to_name: Dict[int, str] = {}
     name_to_code: Dict[str, Optional[int]] = {}
     for decl in q.top_level(board, "net"):
@@ -277,6 +289,9 @@ def _net_table(board: Any) -> Tuple[Dict[int, str], Dict[str, Optional[int]]]:
             code_to_name[code] = name
         if name:
             name_to_code[name] = code
+    if not code_to_name:
+        for name in _nets_in_use(board):
+            name_to_code.setdefault(name, None)
     return code_to_name, name_to_code
 
 
@@ -298,19 +313,19 @@ def _net_ref(node: Any) -> Tuple[Optional[int], str]:
     return code, name
 
 
-def _resolve_net(requested: Any, name_to_code: Dict[str, Optional[int]]) -> Tuple[Optional[int], Optional[str]]:
+def _resolve_net(
+    requested: Any, name_to_code: Dict[str, Optional[int]]
+) -> Tuple[Optional[int], Optional[str]]:
+    """The net's number (None on a KiCad 10 board, which has names only) and what is wrong."""
     if not isinstance(requested, str) or not requested.strip():
         return None, "net must be a non-empty net name"
     if requested not in name_to_code:
-        return None, f"Unknown net '{requested}': no matching entry in the board net table"
-    code = name_to_code[requested]
-    if code is None:
-        return None, f"Net '{requested}' has no numeric net code in the board net table"
-    return code, None
+        return None, f"Unknown net '{requested}': the board has no net of that name"
+    return name_to_code[requested], None
 
 
 def _node_on_net(
-    node_code: Optional[int], node_name: str, resolved_code: int, requested_name: str
+    node_code: Optional[int], node_name: str, resolved_code: Optional[int], requested_name: str
 ) -> bool:
     if node_code is not None:
         return node_code == resolved_code
@@ -449,8 +464,8 @@ def ripup_net(
         return _fail(f"Board is not a valid S-expression: {exc}")
     code_to_name, name_to_code = _net_table(board)
     code, error = _resolve_net(net, name_to_code)
-    if error or code is None:
-        return _fail(error or "Net could not be resolved")
+    if error:
+        return _fail(error)
     layer_filter, error = _validate_layers(layers)
     if error:
         return _fail(error)
@@ -574,8 +589,8 @@ def resize_net_traces(
         return _fail(f"Board is not a valid S-expression: {exc}")
     _, name_to_code = _net_table(board)
     code, error = _resolve_net(net, name_to_code)
-    if error or code is None:
-        return _fail(error or "Net could not be resolved")
+    if error:
+        return _fail(error)
     layer_filter, error = _validate_layers(layers)
     if error:
         return _fail(error)
@@ -846,8 +861,8 @@ def route_polyline(
         return _fail(f"Board is not a valid S-expression: {exc}")
     _, name_to_code = _net_table(board)
     code, error = _resolve_net(net, name_to_code)
-    if error or code is None:
-        return _fail(error or "Net could not be resolved")
+    if error:
+        return _fail(error)
     try:
         _scan_top_level(text)
     except ValueError as exc:
@@ -857,6 +872,7 @@ def route_polyline(
     uuids: List[str] = []
     total_length = 0.0
     escaped_layer = _escape_sexp_string(layer)
+    net_ref = str(code) if code is not None else f'"{_escape_sexp_string(net)}"'
     for i in range(len(normalized) - 1):
         x1, y1 = normalized[i]
         x2, y2 = normalized[i + 1]
@@ -864,8 +880,8 @@ def route_polyline(
         segment_uuid = str(uuid.uuid4())
         uuids.append(segment_uuid)
         new_nodes.append(
-            f'(segment (start {_fmt(x1)} {_fmt(y1)}) (end {_fmt(x2)} {_fmt(y2)}) '
-            f'(width {_fmt(width)}) (layer "{escaped_layer}") (net {code}) '
+            f"(segment (start {_fmt(x1)} {_fmt(y1)}) (end {_fmt(x2)} {_fmt(y2)}) "
+            f'(width {_fmt(width)}) (layer "{escaped_layer}") (net {net_ref}) '
             f'(uuid "{segment_uuid}"))'
         )
     try:
@@ -917,7 +933,7 @@ def board_inventory(board_path: Path) -> Dict[str, Any]:
         board = sexpdata.loads(text)
     except Exception as exc:  # noqa: BLE001
         return _fail(f"Board is not a valid S-expression: {exc}")
-    code_to_name, _ = _net_table(board)
+    code_to_name, name_to_code = _net_table(board)
 
     outline = q.board_outline(board)
     outline_info: Dict[str, Any]
@@ -1006,7 +1022,7 @@ def board_inventory(board_path: Path) -> Dict[str, Any]:
     return {
         "success": True,
         "boardPath": str(board_path),
-        "netTableCount": len(q.top_level(board, "net")),
+        "netTableCount": len(q.top_level(board, "net")) or len(name_to_code),
         "outline": outline_info,
         "footprints": {
             "count": len(footprints),

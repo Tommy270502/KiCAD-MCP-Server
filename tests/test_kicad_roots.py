@@ -407,3 +407,35 @@ class TestRerootKicadAppPath:
     def test_paths_without_an_app_segment_return_empty(self, tmp_path, monkeypatch, as_darwin):
         assert kr.reroot_kicad_app_path(tmp_path / "foo" / "bar") == []
         assert kr.reroot_kicad_app_path(tmp_path / "Old" / "KiCad" / "KiCad.app") == []
+
+
+# ---------------------------------------------------------------------------
+# Library folders next to the one that is configured
+# ---------------------------------------------------------------------------
+
+
+def test_folders_next_to_a_configured_one_are_used(tmp_path):
+    """With only the footprint folder set, no stock symbol was found."""
+    for folder in ("footprints", "symbols", "3dmodels"):
+        (tmp_path / folder).mkdir()
+    env = {"KICAD10_FOOTPRINT_DIR": str(tmp_path / "footprints"), "HOME": "/home/x"}
+    kr.complete_library_dirs(env)
+    assert env == {
+        "KICAD10_FOOTPRINT_DIR": str(tmp_path / "footprints"),
+        "KICAD10_SYMBOL_DIR": str(tmp_path / "symbols"),
+        "KICAD10_3DMODEL_DIR": str(tmp_path / "3dmodels"),
+        "HOME": "/home/x",
+    }
+
+
+def test_a_configured_folder_is_never_replaced(tmp_path):
+    for folder in ("footprints", "symbols"):
+        (tmp_path / folder).mkdir()
+    env = {
+        "KICAD10_FOOTPRINT_DIR": str(tmp_path / "footprints"),
+        "KICAD10_SYMBOL_DIR": "/my/symbols",
+        "KICAD9_SYMBOL_DIR": "",
+    }
+    before = dict(env)
+    kr.complete_library_dirs(env)
+    assert env == before

@@ -66,8 +66,9 @@ export function registerVerificationTools(server: McpServer, callKicadScript: Fu
     "verify_bom_coverage",
     "Compare a BOM CSV's reference designators against board footprint references: missing_from_bom, " +
       "missing_from_board, duplicate designators, quantity-vs-designator-count issues, and rows without " +
-      "designators. Designators split on commas/semicolons/whitespace; DNP is not inferred. Verdict ok / " +
-      "issues / INCOMPLETE when the BOM is unreadable. Read-only.",
+      "designators. Designators split on commas/semicolons/whitespace. Footprints the board marks " +
+      "do-not-populate or excluded from the BOM are listed as left_out_on_board, not as missing. Verdict " +
+      "ok / issues / INCOMPLETE when the BOM is unreadable. Read-only.",
     {
       boardPath: z.string(),
       bomPath: z.string(),

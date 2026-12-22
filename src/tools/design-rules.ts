@@ -26,7 +26,7 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "set_design_rules",
-    "Configure PCB design rules: clearance, track width, via dimensions and courtyard requirements.",
+    "Configure PCB design rules: clearances (copper, board edge, holes), track width, sharpest trace corner, via dimensions and courtyard requirements. The board is saved, so DRC uses the new limits at once.",
     {
       clearance: z.number().optional().describe("Minimum clearance between copper items (mm)"),
       trackWidth: z.number().optional().describe("Default track width (mm)"),
@@ -48,6 +48,30 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
         .number()
         .optional()
         .describe("Minimum clearance between courtyards (mm)"),
+      holeClearance: z.number().optional().describe("Minimum clearance from holes to copper (mm)"),
+      holeToHoleMin: z.number().optional().describe("Minimum distance between holes (mm)"),
+      copperEdgeClearance: z
+        .number()
+        .optional()
+        .describe("Minimum distance from copper to the board outline (mm)"),
+      edgeClearanceByNet: z
+        .record(z.number().min(0))
+        .optional()
+        .describe(
+          'Nets with their own copper-to-outline limit in mm, e.g. {"EDGE": 0.2} for an exposed ' +
+            "copper border. Written as rules to the board's .kicad_dru at once; setting a net " +
+            "again replaces its rule.",
+        ),
+      maxTraceBend: z
+        .number()
+        .gt(0)
+        .lt(179)
+        .optional()
+        .describe(
+          "Sharpest trace corner DRC accepts, as a change of direction in degrees: with 45, every " +
+            "90° corner is a track_angle error. KiCad allows any corner without it. Written as a " +
+            "rule to the board's .kicad_dru at once (tested with KiCad 10).",
+        ),
     },
     async (params) => {
       logger.debug("Setting design rules");

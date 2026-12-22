@@ -21,6 +21,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from commands import quality as q
+from commands.jlcpcb_package import export_jlcpcb_package
+from commands.verification import board_pin_map
+from utils.erc_report import read_erc_report
 from utils.kicad_cli import resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -132,7 +135,7 @@ def _run_erc_report(schematic_path: Path) -> Dict[str, Any]:
         try:
             return {
                 "success": True,
-                "report": json.loads(report.read_text(encoding="utf-8")),
+                "report": read_erc_report(report),
                 "cli_returncode": result.get("returncode"),
             }
         except (ValueError, OSError) as exc:
@@ -378,121 +381,27 @@ class QualityHandlersMixin:
 
     def _handle_export_jlcpcb_package(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            board_path = Path(params["boardPath"])
-            out = Path(params["outputDir"])
-            if out.exists() and any(out.iterdir()) and not params.get("force", False):
-                return _fail(
-                    f"Output directory is not empty: {out} (pass force=true to overwrite into it)"
-                )
-            out.mkdir(parents=True, exist_ok=True)
-            generated: List[Dict[str, Any]] = []
-            failed: List[Dict[str, Any]] = []
-
-            def run(name: str, args: List[str]) -> None:
-                result = _run_cli(args)
-                if result.get("success"):
-                    generated.append({"step": name, "args": args})
-                else:
-                    failed.append(
-                        {
-                            "step": name,
-                            "returncode": result.get("returncode"),
-                            "stderr": (result.get("stderr") or "")[-500:],
-                        }
-                    )
-
-            run("gerbers", ["pcb", "export", "gerbers", "-o", str(out), str(board_path)])
-            run(
-                "drill",
-                [
-                    "pcb",
-                    "export",
-                    "drill",
-                    "-o",
-                    str(out),
-                    "--drill-option",
-                    "gerber",
-                    "--format",
-                    "gerber",
-                    str(board_path),
-                ],
+            return export_jlcpcb_package(
+                Path(params["boardPath"]),
+                Path(params["outputDir"]),
+                schematic_path=params.get("schematicPath"),
+                lcsc_field=params.get("lcscField"),
+                force=bool(params.get("force", False)),
+                run_cli=_run_cli,
             )
-            run(
-                "position",
-                [
-                    "pcb",
-                    "export",
-                    "pos",
-                    "-o",
-                    str(out / "position.csv"),
-                    "--units",
-                    "mm",
-                    str(board_path),
-                ],
-            )
-            schematic = params.get("schematicPath")
-            if schematic:
-                run(
-                    "bom",
-                    [
-                        "sch",
-                        "export",
-                        "bom",
-                        "-o",
-                        str(out / "bom.csv"),
-                        "--format-preset",
-                        "CSV",
-                        "--exclude-dnp",
-                        str(schematic),
-                    ],
-                )
-            manifest = []
-            for path in sorted(
-                p for p in out.rglob("*") if p.is_file() and p.name != "manifest.json"
-            ):
-                manifest.append(
-                    {
-                        "file": str(path.relative_to(out)),
-                        "bytes": path.stat().st_size,
-                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                    }
-                )
-            (out / "manifest.json").write_text(
-                json.dumps(
-                    {
-                        "board": str(board_path),
-                        "schematic": schematic,
-                        "generated": generated,
-                        "failed": failed,
-                        "files": manifest,
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-                newline="\n",
-            )
-            return {
-                "success": not failed,
-                "output_dir": str(out),
-                "complete": not failed and bool(manifest),
-                "files": manifest,
-                "failed_steps": failed,
-                "message": "Package generation never uploads anything; review the manifest "
-                "and the JLCPCB order preview before ordering.",
-            }
         except Exception as exc:  # noqa: BLE001
             logger.error(f"export_jlcpcb_package error: {exc}")
             return _fail(str(exc))
 
     def _handle_check_pin_map(self, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            board_path = Path(params["boardPath"])
-            fps = q.board_footprints(q.parse_sexp(board_path))
+            fps = q.board_footprints(q.parse_sexp(Path(params["boardPath"])))
+            # A pad without a number is a hole or a paste opening: no pin, no net.
             unconnected = [
                 {"reference": fp["reference"], "pad": p["number"]}
                 for fp in fps
                 for p in fp["pads"]
-                if not p["net"]
+                if p["number"].strip() and not p["net"]
             ]
             coverage: Dict[str, Any] = {"footprints": len(fps)}
             result: Dict[str, Any] = {
@@ -502,62 +411,31 @@ class QualityHandlersMixin:
             }
             schematic = params.get("schematicPath")
             if not schematic:
-                result["coverage"]["netlist"] = "skipped (no schematicPath)"
+                coverage["netlist"] = "skipped (no schematicPath)"
                 return result
-            cli = resolve_kicad_cli()
-            if not cli:
-                result["coverage"]["netlist"] = "unavailable (kicad-cli not found)"
+            netlist = self._export_netlist_sexp(Path(schematic))
+            if not netlist["success"]:
+                coverage["netlist"] = f"export failed: {netlist['message']}"
                 result["verdict"] = "INCOMPLETE"
                 return result
-            import tempfile
-
-            with tempfile.TemporaryDirectory() as tmp:
-                netlist = Path(tmp) / "netlist.net"
-                run = _run_cli(
-                    [
-                        "sch",
-                        "export",
-                        "netlist",
-                        "-o",
-                        str(netlist),
-                        "--format",
-                        "python",
-                        str(schematic),
-                    ]
-                )
-                if not run.get("success") or not netlist.exists():
-                    result["coverage"]["netlist"] = "export failed"
-                    result["verdict"] = "INCOMPLETE"
-                    return result
-                comps = {}
-                for comp in q.top_level(q.parse_sexp(netlist), "comp"):
-                    ref = q.atom(comp, "ref", 1)
-                    pins = [
-                        {"number": q.atom(pin, "num", 1), "net": q.net_name(pin)}
-                        for pin in q.children(comp, "pin")
-                    ]
-                    if ref:
-                        comps[str(ref)] = {"footprint": q.atom(comp, "footprint", 1), "pins": pins}
-            by_ref = {fp["reference"]: fp for fp in fps}
+            board = board_pin_map(fps)
             mismatches: List[Dict[str, Any]] = []
-            for ref, comp in comps.items():
-                fp = by_ref.get(ref)
-                if fp is None:
+            for ref, comp in sorted(netlist["components"].items()):
+                if ref not in board:
                     mismatches.append({"reference": ref, "kind": "no_footprint_on_board"})
                     continue
-                board_numbers = {p["number"] for p in fp["pads"]}
-                netlist_numbers = {str(pin["number"]) for pin in comp["pins"]}
-                if board_numbers != netlist_numbers:
+                pads, pins = set(board[ref]["pads"]), set(comp["pins"])
+                if pads != pins:
                     mismatches.append(
                         {
                             "reference": ref,
                             "kind": "pad_count_mismatch",
-                            "board_only": sorted(board_numbers - netlist_numbers),
-                            "netlist_only": sorted(netlist_numbers - board_numbers),
+                            "board_only": sorted(pads - pins),
+                            "netlist_only": sorted(pins - pads),
                         }
                     )
             result["pad_mismatches"] = mismatches
-            result["coverage"]["netlist"] = "checked"
+            coverage["netlist"] = "checked"
             result["verdict"] = "issues" if mismatches or unconnected else "ok"
             return result
         except Exception as exc:  # noqa: BLE001

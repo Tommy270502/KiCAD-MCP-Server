@@ -17,7 +17,7 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
   // Add many components at once
   server.tool(
     "batch_add_components",
-    "Add multiple components to a schematic in one call (far fewer round-trips than add_schematic_component). Each component: {symbol:'Library:Name', reference, value?, footprint?, position:{x,y}, rotation?, includePins?, unit?}. Multi-unit parts are placed one entry per unit, sharing a reference. Reference/Value fields are auto-positioned outside the body (disable with auto_position_fields=false). Returns per-component snapped position, field positions, body_bbox, and an overall placement_bbox.",
+    "Add multiple components to a schematic in one call (far fewer round-trips than add_schematic_component). Each component: {symbol:'Library:Name', reference, value?, footprint?, position:{x,y}, rotation?, mirrorY?, includePins?, unit?}. Multi-unit parts are placed one entry per unit, sharing a reference. Reference/Value fields are placed beside the part, clear of what is already drawn (disable with auto_position_fields=false); after drawing the wires, run autoplace_schematic_fields. Returns per-component snapped position, field positions, body_bbox, and an overall placement_bbox.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       components: z
@@ -36,6 +36,10 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
             footprint: z.string().optional(),
             position: z.object({ x: z.number(), y: z.number() }).optional(),
             rotation: z.number().optional(),
+            mirrorY: z
+              .boolean()
+              .optional()
+              .describe("Mirror left to right, so a part's pins face the parts they connect to"),
             includePins: z.boolean().optional(),
             unit: z
               .number()
@@ -54,7 +58,7 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
         .boolean()
         .optional()
         .default(true)
-        .describe("Auto-place Ref/Value fields outside the body (default true)"),
+        .describe("Place Reference/Value beside each part (default true)"),
     },
     async (args: any) => {
       const r = await callKicadScript("batch_add_components", args);
@@ -65,6 +69,7 @@ export function registerSchematicBatchTools(server: McpServer, callKicadScript: 
       // so name every placed reference: the caller needs them for wiring.
       if (r.added?.length) lines.push(`  placed: ${placedReferences(r.added)}`);
       for (const e of r.errors || []) lines.push(`  ✗ ${e.reference} (${e.symbol}): ${e.error}`);
+      for (const w of r.warnings || []) lines.push(`  ⚠ ${w}`);
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
   );

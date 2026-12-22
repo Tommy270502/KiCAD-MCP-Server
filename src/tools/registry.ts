@@ -174,6 +174,13 @@ export const toolCategories: ToolCategory[] = [
       "list_schematic_rectangles",
       "set_schematic_rectangle",
       "set_schematic_paper",
+      "edit_schematic_text",
+      "delete_schematic_text",
+      "list_no_connects",
+      "move_no_connect",
+      "delete_no_connect",
+      "get_schematic_title_block",
+      "set_schematic_title_block",
     ],
   },
   {

@@ -543,8 +543,14 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
         .enum(["thermal", "solid", "none"])
         .optional()
         .describe("Pad connection type"),
+      priority: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Zone priority (default 0): where zones overlap, the higher one fills first"),
     },
-    async ({ layer, net, points, unit, clearance, minWidth, padConnection }) => {
+    async ({ layer, net, points, unit, clearance, minWidth, padConnection, priority }) => {
       logger.debug(`Adding zone on layer ${layer} for net ${net}`);
       // The Python side has no add_zone command: a zone is a copper pour, so
       // run add_copper_pour, which also brings its IPC path and auto-save.
@@ -558,6 +564,7 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
           clearance,
           minWidth,
           padConnection,
+          priority,
         }),
       );
 
@@ -716,7 +723,7 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
   // Import SVG logo onto PCB layer (silkscreen)
   server.tool(
     "import_svg_logo",
-    "Imports an SVG file as filled graphic polygons onto a KiCAD PCB layer (default F.SilkS / front silkscreen). Curves are linearised automatically. Ideal for placing a company or project logo on the board.",
+    "Imports an SVG file as filled graphic polygons onto a KiCAD PCB layer (default F.SilkS / front silkscreen). Curves are linearised automatically and holes (rings, letters such as e and o) stay open. Ideal for placing a company or project logo on the board. Shapes drawn only as strokes are left out with a warning: turn strokes into outlines first. On a copper layer the logo stays under the solder mask until the same SVG is also imported on F.Mask / B.Mask.",
     {
       pcbPath: z.string().describe("Path to the .kicad_pcb file"),
       svgPath: z.string().describe("Path to the SVG logo file"),
@@ -754,8 +761,10 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
               text: [
                 result.message,
                 `Polygons: ${result.polygon_count}`,
+                `Holes kept open: ${result.hole_count ?? 0}`,
                 `Size: ${result.logo_width_mm?.toFixed(2)} × ${result.logo_height_mm?.toFixed(2)} mm`,
                 `Layer: ${result.layer}`,
+                ...(result.warnings ?? []).map((w: string) => `Warning: ${w}`),
               ].join("\n"),
             },
           ],

@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 from commands.schematic_field_layout import (  # noqa: E402
     SchematicFieldLayoutCommands,
-    _bbox_overlaps,
     _gather_labels,
 )
 from commands.schematic_legibility import block_box, check_legibility, field_box  # noqa: E402
@@ -106,14 +105,6 @@ class TestTextHelpers:
 
 
 class TestGeometryHelpers:
-    def test_bbox_overlaps(self):
-        a = {"x_min": 0, "y_min": 0, "x_max": 10, "y_max": 10}
-        b = {"x_min": 5, "y_min": 5, "x_max": 15, "y_max": 15}
-        c = {"x_min": 20, "y_min": 20, "x_max": 30, "y_max": 30}
-        assert _bbox_overlaps(a, b)
-        assert not _bbox_overlaps(a, c)
-        assert _bbox_overlaps(a, c, margin=11)  # margin bridges the gap
-
     def test_gather_labels(self):
         def lbl(v, at):
             return types.SimpleNamespace(value=v, at=types.SimpleNamespace(value=at))

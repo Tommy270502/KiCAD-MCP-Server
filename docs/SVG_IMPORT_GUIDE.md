@@ -27,9 +27,10 @@ Imports an SVG file as filled graphic polygons onto a PCB layer. Curves are line
 
 **Returns:**
 
-- Polygon count
+- Polygon count, and how many holes were kept open
 - Final dimensions (width x height in mm)
 - Layer used
+- Warnings: shapes that were left out, and why
 
 ---
 
@@ -41,18 +42,19 @@ Imports an SVG file as filled graphic polygons onto a PCB layer. Curves are line
 - Filled shapes (polygons, rectangles, circles, ellipses)
 - Nested groups and transforms
 - Cubic and quadratic Bezier curves (linearized automatically)
+- Holes, such as the inside of a ring or of the letter "o", by the shape's `fill-rule`. A KiCad polygon has a single outline, so each hole is joined to the outer edge by a cut of zero width: it is not visible on the board
 
 ### Recommendations
 
 - Use simple, solid shapes -- avoid complex gradients or filters
 - Convert text to paths/outlines before importing
-- Ensure shapes are filled (not just stroked) for best results
+- Ensure shapes are filled. A shape drawn only as a line (`fill="none"` with a `stroke`) is left out with a warning, and a file with nothing else is refused: convert the strokes to paths first (Inkscape: Path > Stroke to Path)
 - Keep the SVG clean -- remove unnecessary metadata and layers
 
 ### What Will Not Work
 
 - Raster images embedded in SVG
-- CSS-based styling (inline style attributes are preferred)
+- Styles in a `<style>` element: they are not read, and the import warns about it (inline style attributes work)
 - Complex SVG filters or effects
 - Transparency (PCB layers are binary -- copper or no copper)
 

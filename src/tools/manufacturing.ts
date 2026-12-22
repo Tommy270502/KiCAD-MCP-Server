@@ -34,13 +34,22 @@ export function registerManufacturingTools(server: McpServer, callKicadScript: F
     "verify_fab_package",
     "Read-only verification of a fabrication package directory: classifies Gerbers/drill/position files, " +
       "checks required classes (copper/edge/drill = errors, mask/silk/position = warnings), Gerber/Excellon " +
-      "header sanity, manifest.json existence and SHA-256 integrity, and (with boardPath) copper-layer count " +
-      "and position-file reference comparison. Verdict PASS / REVIEW / FAIL / INCOMPLETE — never PASS when a " +
-      "requested comparison could not run. Never writes to packageDir.",
+      "header sanity, manifest.json existence and SHA-256 integrity, and (with boardPath) copper-layer count, " +
+      "position-file reference comparison and whether the board or schematic changed after the export. Verdict " +
+      "PASS / REVIEW / FAIL / INCOMPLETE — never PASS when a requested comparison could not run. Never writes " +
+      "to packageDir.",
     {
       packageDir: z.string(),
-      boardPath: z.string().optional().describe("Source board for layer-count and reference comparison"),
-      schematicPath: z.string().optional().describe("Source schematic recorded for provenance"),
+      boardPath: z
+        .string()
+        .optional()
+        .describe(
+          "Source board: compares layers, placed parts, and whether it changed after the export",
+        ),
+      schematicPath: z
+        .string()
+        .optional()
+        .describe("Source schematic: reports whether it changed after the export"),
     },
     async (args) => respond(await call("verify_fab_package", args)),
   );

@@ -98,7 +98,7 @@ export function registerSchematicLayoutTools(server: McpServer, callKicadScript:
   // Auto-position all Ref/Value fields
   server.tool(
     "autoplace_schematic_fields",
-    "Automatically reposition every component's Reference and Value field so they sit horizontally outside the component body AND outside any net labels attached to its pins, avoiding collisions with other components and already-placed fields (rotation-aware for 90°/270° symbols). Like KiCAD's built-in field auto-placement but net-label aware. Optionally limit to specific references.",
+    "Put every part's Reference and Value beside it, readable from left to right and clear of wires, pins, labels, notes, power symbols and other parts (rotated and mirrored parts and every unit of a multi-unit part included). Run it once the wires are drawn. Hidden fields, fields marked do_not_autoplace and power symbols stay as they are. The response names parts with no free place beside them: move those apart. Optionally limit to specific references.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       references: z
@@ -109,7 +109,7 @@ export function registerSchematicLayoutTools(server: McpServer, callKicadScript:
         .number()
         .optional()
         .describe(
-          "Gap in mm between the body/label extent and field text (default one 1.27mm grid unit)",
+          "Gap in mm between the part's body and the text beside it (default 1.27); half of it above and below",
         ),
     },
     async (args: any) => {

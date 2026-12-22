@@ -49,6 +49,7 @@ Use this tool to:
 
 - assign or update the footprint, value, or reference designator,
 - reposition field labels (Reference / Value text),
+- set the part's flags: do not populate, BOM, board, position files, simulation,
 - add, update, or remove **arbitrary custom properties** used by BOM and sourcing
   workflows (`MPN`, `Manufacturer`, `Manufacturer_PN`, `Distributor`, `DigiKey`,
   `DigiKey_PN`, `Mouser_PN`, `LCSC`, `JLCPCB_PN`, `Voltage`, `Tolerance`, `Power`,
@@ -59,8 +60,8 @@ Custom properties are first-class — they survive ERC, are exported by
 created properties default to hidden so they do not clutter the schematic canvas.
 
 Multiple updates can be batched in a single call: pass any combination of
-`footprint`, `value`, `newReference`, `fieldPositions`, `properties`, and
-`removeProperties` together. This is more efficient than delete + re-add because
+`footprint`, `value`, `newReference`, `fieldPositions`, `properties`,
+`removeProperties` and the flags together. This is more efficient than delete + re-add because
 it preserves the component's position and UUID. Operates on .kicad_sch files
 only — to modify a PCB footprint use `edit_component` instead.
 
@@ -74,6 +75,19 @@ only — to modify a PCB footprint use `edit_component` instead.
 | fieldPositions   | object   | No       | Reposition field labels: map of field name to {x, y, angle} (e.g. {"Reference": {"x": 12.5, "y": 17.0}})                                                                                                                                                         |
 | properties       | object   | No       | Add or update component properties. Map of property name to either a string value or `{value, x?, y?, angle?, hide?, fontSize?}`. Built-in fields (Reference/Value/Footprint/Datasheet) can also be set this way but the dedicated parameters above are clearer. |
 | removeProperties | string[] | No       | List of custom property names to delete. Built-in fields (Reference, Value, Footprint, Datasheet) cannot be removed (clear them by setting `value` to `""` instead).                                                                                             |
+
+**Part flags** (each a boolean, optional; every unit of the part is changed):
+
+| Parameter      | In KiCad's symbol dialog   | Effect when set                                                  |
+| -------------- | -------------------------- | ---------------------------------------------------------------- |
+| dnp            | Do not populate            | `true`: designed in, but left empty at assembly                  |
+| inBom          | Exclude from BOM           | `false`: not in the bill of materials                            |
+| onBoard        | Exclude from board         | `false`: no footprint on the board                               |
+| inPosFiles     | Exclude from position file | `false`: not in pick-and-place files. Needs a KiCad 10 schematic |
+| excludeFromSim | Exclude from simulation    | `true`: ignored by the simulator                                 |
+
+Set them in the schematic rather than on the footprint: updating the board from
+the schematic copies them over, so a flag set only on the board is lost.
 
 **Example — attach BOM/sourcing data to a 0603 resistor:**
 
@@ -197,6 +211,11 @@ To route around a component, add intermediate waypoints. For example
 `[[x1,y1], [xMid,y1], [xMid,y2], [x2,y2]]` routes horizontally, then vertically.
 Intermediate waypoints are never snapped.
 
+KiCad joins a pin only where a wire ends or a junction sits on it. To connect
+pins along one line (a supply rail over several parts), give each pin as a
+waypoint. The reply lists `pinsPassedOver`: pins the wire runs over without
+connecting them.
+
 | Parameter     | Type    | Required | Description                                                 |
 | ------------- | ------- | -------- | ----------------------------------------------------------- |
 | schematicPath | string  | Yes      | Path to the `.kicad_sch` file                               |
@@ -225,6 +244,35 @@ match the pin endpoint exactly.
 | componentRef  | string          | No       | Component reference to snap to (e.g., U1). Use with `pinNumber`.     |
 | pinNumber     | string / number | No       | Pin to mark as not connected. Use with `componentRef`.               |
 | position      | array           | No       | `[x, y]` in mm. Required when `componentRef`/`pinNumber` are absent. |
+
+### list_no_connects
+
+List the no-connect marks on a sheet as `{"uuid", "position", "pin"}`, where
+`pin` is the pin the mark sits on (`{"reference", "pin"}`). `null` means it is
+on no pin: a leftover that ERC reports.
+
+| Parameter     | Type   | Required | Description                       |
+| ------------- | ------ | -------- | --------------------------------- |
+| schematicPath | string | Yes      | Path to the .kicad_sch sheet file |
+
+### move_no_connect
+
+Move a mark to another pin or position, for example after a symbol was swapped.
+Name the mark in one of three ways and the target in one of two.
+
+| Parameter                    | Type                     | Description                                    |
+| ---------------------------- | ------------------------ | ---------------------------------------------- |
+| schematicPath                | string                   | Path to the .kicad_sch sheet file (required)   |
+| uuid                         | string                   | The mark, from `list_no_connects`              |
+| position                     | [x, y] or {x, y}         | or where it is, in mm                          |
+| componentRef + pinNumber     | string + string / number | or the pin it is on                            |
+| toComponentRef + toPinNumber | string + string / number | Target pin; the mark goes to the exact pin end |
+| toPosition                   | [x, y] or {x, y}         | or target position in mm                       |
+
+### delete_no_connect
+
+Delete a mark, for example when its pin comes into use. Takes `schematicPath`
+and names the mark like `move_no_connect`.
 
 ### add_schematic_net_label
 
@@ -382,7 +430,7 @@ Checks net label / power symbol positions first (exact IU match), then wire endp
 | position | `{"x": float, "y": float}` — echoes the query coordinates               |
 | source   | `"net_label"` \| `"wire_endpoint"` \| `null` — how the net was resolved |
 
-## Text Annotations (2 tools)
+## Text Annotations (4 tools)
 
 ### add_schematic_text
 
@@ -420,6 +468,48 @@ List all free-form text annotations in the schematic. Optionally filter by a sub
 | italic    | `true` / `false`                    |
 | justify   | `"left"` \| `"center"` \| `"right"` |
 | uuid      | KiCad UUID of the element           |
+
+### edit_schematic_text
+
+Change a text that is already on the sheet, so a note follows the design instead
+of being deleted and drawn again. Only the fields given change; every other byte
+of the file stays as it is.
+
+| Parameter     | Type             | Required | Description                                     |
+| ------------- | ---------------- | -------- | ----------------------------------------------- |
+| schematicPath | string           | Yes      | Path to the .kicad_sch file                     |
+| uuid          | string           | Yes      | The text to change, from `list_schematic_texts` |
+| text          | string           | No       | New wording; `\n` starts a new line             |
+| position      | [x, y] or {x, y} | No       | New anchor in mm                                |
+| angle         | number           | No       | 0, 90, 180 or 270                               |
+| fontSize      | number           | No       | Size in mm                                      |
+| bold, italic  | boolean          | No       |                                                 |
+| justify       | string           | No       | `left` \| `center` \| `right`                   |
+
+### delete_schematic_text
+
+Delete a text by `uuid`. Takes `schematicPath` and `uuid`.
+
+## Title Block (2 tools)
+
+### get_schematic_title_block
+
+Read `title`, `date`, `revision`, `company` and `comments` (numbered 1 to 9) of
+a sheet. Takes `schematicPath`.
+
+### set_schematic_title_block
+
+Fill in the title block. Only the fields given change, and `""` clears one. In a
+hierarchical design each sheet file has its own title block.
+
+| Parameter     | Type   | Required | Description                                    |
+| ------------- | ------ | -------- | ---------------------------------------------- |
+| schematicPath | string | Yes      | Path to the .kicad_sch sheet file              |
+| title         | string | No       | Title                                          |
+| date          | string | No       | Date, normally `YYYY-MM-DD`                    |
+| revision      | string | No       | Revision                                       |
+| company       | string | No       | Company                                        |
+| comments      | object | No       | Lines by number: `{"1": "first line"}`, 1 to 9 |
 
 ## Rectangles (2 tools)
 
@@ -554,7 +644,23 @@ Export a netlist to a file in a standard EDA format using `kicad-cli`. Supports 
 
 **Usage Notes:** The schematic file must be saved before calling this tool. Use `Spice` format to produce a SPICE netlist for simulation or diff against a reference. The output file is created or overwritten at `outputPath`.
 
-## Validation and Synchronization (6 tools)
+## Validation and Synchronization (7 tools)
+
+### check_schematic_legibility
+
+Find what a reader trips over and ERC cannot see: text over text, text over a
+symbol, bodies on top of each other, a wire through a text, items on the title
+block or off the frame, and upside-down text. Each problem comes with its box in
+sheet mm; look at it with `get_schematic_view_region`.
+
+Text boxes are measured on KiCad's own drawing of the sheet, so they are right
+for any font. `textMeasured` says so (`drawn by KiCad`), or that they were
+estimated because kicad-cli was not available.
+
+| Parameter     | Type   | Required | Description                                           |
+| ------------- | ------ | -------- | ----------------------------------------------------- |
+| schematicPath | string | Yes      | The sheet to check; check each sub-sheet on its own   |
+| maxProblems   | number | No       | Most problems to list (default 200); counts cover all |
 
 ### list_floating_labels
 
@@ -700,8 +806,10 @@ These live in other reference documents but belong to the same workflow:
   tool that edits a schematic.
 - `batch_add_components`, `batch_connect`, `batch_add_and_connect` - bulk
   authoring in one call instead of many.
-- `autoplace_schematic_fields`, `lint_schematic_cosmetic` - tidy up field
-  placement before exporting a PDF.
+- `autoplace_schematic_fields` - put every Reference and Value beside its part,
+  clear of wires, pins, labels, notes and other parts. Run it once the wires are
+  drawn; the reply's `crowded` names parts to move apart.
+- `lint_schematic_cosmetic` - hide duplicate pin names, turn labels outwards.
 
 ## Example Workflows
 
@@ -735,6 +843,7 @@ Paths are relative to the repository root.
   - `src/tools/schematic-batch.ts` - bulk add, edit, connect
   - `src/tools/schematic-hierarchy.ts` - hierarchical sheets
   - `src/tools/schematic-layout.ts` - field placement and cosmetic lint
+  - `src/tools/schematic-sheet.ts` - notes, no-connect marks and title block
   - `src/tools/validation.ts` - `validate_schematic`, `validate_symbol_library`
 
 - **Python (backend implementation):**
@@ -744,5 +853,8 @@ Paths are relative to the repository root.
   - `python/commands/pin_locator.py` - PinLocator (pin location lookup and angle calculation)
   - `python/commands/dynamic_symbol_loader.py` - DynamicSymbolLoader (runtime symbol loading from KiCad libraries)
   - `python/commands/backannotate_footprints.py` - footprint back-annotation from board to schematic
+  - `python/commands/schematic_texts.py`, `schematic_no_connects.py`, `schematic_title_block.py` - byte-preserving edits of what is written on the sheet
+  - `python/commands/schematic_part_flags.py` - the DNP, BOM, board, position-file and simulation flags
+  - `python/commands/schematic_drawn_text.py` - text boxes read from KiCad's own drawing, for the legibility check
   - `python/commands/validate_kicad_files.py` - structural validation of `.kicad_sch` and `.kicad_sym`
   - `python/utils/sexpr_format.py` - shared, escape-aware S-expression reading and writing

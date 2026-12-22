@@ -983,6 +983,59 @@ def find_pins_on_wire_interiors(schematic_path: Path) -> List[Dict[str, Any]]:
     return found
 
 
+def open_pins_on_wires(
+    schematic_path: Path,
+    waypoints: Optional[List[Any]] = None,
+    references: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Pins lying on the middle of a wire without being connected to it.
+
+    Limited to the wire drawn along *waypoints*, or to the parts in *references*,
+    when given. Returns ``{"reference", "pin", "position": [x, y]}`` for each.
+    """
+    segments = [
+        (_to_iu(float(a[0]), float(a[1])), _to_iu(float(b[0]), float(b[1])))
+        for a, b in zip(waypoints or [], (waypoints or [])[1:])
+    ]
+    found: List[Dict[str, Any]] = []
+    for hit in find_pins_on_wire_interiors(schematic_path):
+        x, y = hit["pinPosition"]["x"], hit["pinPosition"]["y"]
+        entry = {
+            "reference": hit["component"]["reference"],
+            "pin": hit["pin"],
+            "position": [round(x, 4), round(y, 4)],
+        }
+        if references is not None and entry["reference"] not in references:
+            continue
+        if waypoints and not any(_iu_strictly_inside(_to_iu(x, y), seg) for seg in segments):
+            continue
+        if entry not in found:
+            found.append(entry)
+    return found
+
+
+def open_pin_warnings(pins: List[Dict[str, Any]]) -> List[str]:
+    """What to tell the caller about :func:`open_pins_on_wires`."""
+    return [
+        f"pin {p['reference']}/{p['pin']} at {p['position']} lies on the middle of a wire but is "
+        "not connected to it: KiCad joins a pin only where a wire ends or a junction sits on "
+        "it. Use add_junction there to connect them; otherwise move the wire or the part."
+        for p in pins
+    ]
+
+
+def points_on_wires(schematic_path: Path, points: List[Any]) -> List[bool]:
+    """For each point, whether it lies on a wire of the sheet, its ends included."""
+    wires = [
+        (_to_iu(*w["start"]), _to_iu(*w["end"])) for w in _parse_wires(_load_sexp(schematic_path))
+    ]
+    results = []
+    for point in points:
+        p = _to_iu(float(point[0]), float(point[1]))
+        results.append(any(p in seg or _iu_strictly_inside(p, seg) for seg in wires))
+    return results
+
+
 def _at_point(item: list) -> Optional[Tuple[int, int]]:
     for sub in item:
         if isinstance(sub, list) and len(sub) >= 3 and sub[0] == Symbol("at"):

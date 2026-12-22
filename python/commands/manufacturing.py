@@ -777,8 +777,13 @@ def _classify_file(path: Path, base: Path) -> Dict[str, Any]:
     return info
 
 
-def _expected_board_info(board_path: Path) -> Tuple[List[str], List[str]]:
-    """Return (copper layer names, footprint references) from a board file."""
+# The board's own flags for a footprint nobody places.
+_LEFT_OUT = {"dnp", "exclude_from_bom", "exclude_from_pos_files"}
+
+
+def _expected_board_info(board_path: Path) -> Tuple[List[str], List[str], set, set]:
+    """Copper layers, references, the references left out on purpose, and the
+    kinds of holes ("pth", "npth") of a board file."""
     board = q.parse_sexp(board_path)
     layers: List[str] = []
     layers_node = q.child(board, "layers")
@@ -795,14 +800,14 @@ def _expected_board_info(board_path: Path) -> Tuple[List[str], List[str]]:
                 if len(item) >= 2 and isinstance(item[1], str) and item[1].endswith(".Cu"):
                     if item[1] not in layers:
                         layers.append(item[1])
-    refs = sorted(
-        {
-            fp["reference"]
-            for fp in q.board_footprints(board)
-            if fp.get("reference")
-        }
-    )
-    return layers, refs
+    footprints = q.board_footprints(board)
+    refs = sorted({fp["reference"] for fp in footprints if fp.get("reference")})
+    left_out = {fp["reference"] for fp in footprints if _LEFT_OUT & set(fp["attributes"])}
+    pads = {pad["type"] for fp in footprints for pad in fp["pads"]}
+    holes = {"npth"} if "np_thru_hole" in pads else set()
+    if "thru_hole" in pads or q.top_level(board, "via"):
+        holes.add("pth")
+    return layers, refs, left_out, holes
 
 
 def _parse_position_refs(path: Path) -> Dict[str, Any]:
@@ -830,7 +835,9 @@ def _parse_position_refs(path: Path) -> Dict[str, Any]:
     return {"refs": refs, "ref_column": header[ref_col], "rows": max(0, len(rows) - 1)}
 
 
-def _sanity_check_file(path: Path, info: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _sanity_check_file(
+    path: Path, info: Dict[str, Any], board_holes: Optional[set] = None
+) -> List[Dict[str, Any]]:
     """Return issue dicts for a single Gerber or drill file."""
     issues: List[Dict[str, Any]] = []
     rel = info["path"]
@@ -896,6 +903,23 @@ def _sanity_check_file(path: Path, info: Dict[str, Any]) -> List[Dict[str, Any]]
         text = raw.decode("utf-8", errors="replace")
         has_tool = bool(re.search(r"(?m)^T\d+", text))
         has_coord = bool(re.search(r"(?m)^X[-+]?\d+(?:\.\d+)?Y[-+]?\d+(?:\.\d+)?", text))
+        if not has_tool and not has_coord and text.rstrip().endswith("M30"):
+            # Complete but empty: KiCad writes the plated and the non-plated
+            # file even when the board has no such holes.
+            kinds = {k for k in ("npth", "pth") if path.stem.lower().endswith(k)}
+            kinds = {"npth"} if "npth" in kinds else kinds or {"pth", "npth"}
+            if board_holes is None:
+                return [
+                    {
+                        "severity": "warning",
+                        "code": "drill_without_holes",
+                        "file": rel,
+                        "message": f"Drill file {rel} has no holes; right only if the board has "
+                        "none of this kind (pass boardPath to check)",
+                    }
+                ]
+            if not kinds & board_holes:
+                return issues
         if not has_tool:
             issues.append(
                 {
@@ -918,6 +942,15 @@ def _sanity_check_file(path: Path, info: Dict[str, Any]) -> List[Dict[str, Any]]
     return issues
 
 
+def _exported_from(manifest: Dict[str, Any], source: str, path: Path) -> str:
+    """Whether the package was made from the board or schematic as it is now."""
+    recorded = manifest.get(source)
+    sha = recorded.get("sha256") if isinstance(recorded, dict) else None
+    if not isinstance(sha, str) or not path.is_file():
+        return "not recorded"
+    return "this version" if sha.strip().lower() == _sha256(path).lower() else "another version"
+
+
 def verify_fab_package(
     package_dir: Path,
     *,
@@ -929,7 +962,8 @@ def verify_fab_package(
     coverage: Dict[str, Any] = {
         "scope": "Read-only static checks of package files: required file classes, "
         "Gerber/Excellon header sanity, manifest hashes and (with boardPath) "
-        "copper-layer count and position-file reference comparison.",
+        "copper-layer count, position-file reference comparison and whether the design "
+        "changed after the export.",
         "limits": "Does not run DRC/ERC, does not validate Gerber geometry, "
         "apertures, drill sizes or fabrication-house rules, and does not compare "
         "the BOM against the schematic.",
@@ -950,16 +984,16 @@ def verify_fab_package(
     by_class: Dict[str, List[Dict[str, Any]]] = {}
     for info in classified:
         by_class.setdefault(info["class"], []).append(info)
-        for issue in _sanity_check_file(package_dir / info["path"], info):
-            issues.append(issue)
 
     # --- required / expected classes -------------------------------------
     expected_layers: Optional[List[str]] = None
     board_refs: Optional[List[str]] = None
+    board_holes: Optional[set] = None
+    left_out: set = set()
     if board_path is not None:
         board_path = Path(board_path)
         try:
-            expected_layers, board_refs = _expected_board_info(board_path)
+            expected_layers, board_refs, left_out, board_holes = _expected_board_info(board_path)
             coverage["board"] = {
                 "path": str(board_path),
                 "copper_layers": expected_layers,
@@ -975,6 +1009,9 @@ def verify_fab_package(
                 "position-reference comparisons were not run.",
                 file=str(board_path),
             )
+
+    for info in classified:
+        issues.extend(_sanity_check_file(package_dir / info["path"], info, board_holes))
 
     copper = by_class.get("copper", [])
     edge = by_class.get("edge", [])
@@ -1130,6 +1167,19 @@ def verify_fab_package(
                     f"{unlisted[:20]}",
                     files=unlisted[:20],
                 )
+            exported_from = coverage["exported_from"] = {}
+            for source, given in (("board", board_path), ("schematic", schematic_path)):
+                if given is None:
+                    continue
+                exported_from[source] = _exported_from(manifest, source, Path(given))
+                if exported_from[source] == "another version":
+                    add_issue(
+                        "warning",
+                        f"{source}_changed_since_export",
+                        f"The {source} file changed after this package was exported, so the package "
+                        "may show an older design. Export it again before ordering.",
+                        file=str(given),
+                    )
         coverage["manifest"] = manifest_state
     else:
         coverage["manifest"] = "missing"
@@ -1155,7 +1205,7 @@ def verify_fab_package(
                 pos_refs = parsed["refs"]
                 board_set = set(board_refs)
                 pos_set = set(pos_refs)
-                missing = sorted(board_set - pos_set)
+                missing = sorted(board_set - pos_set - left_out)
                 extra = sorted(pos_set - board_set)
                 ref_compare = {
                     "status": "ran",
@@ -1176,8 +1226,8 @@ def verify_fab_package(
                         f"Position file {pos_info['path']} reference mismatch: "
                         f"{len(missing)} on board but missing from position file, "
                         f"{len(extra)} in position file but not on board. "
-                        "(Intentional exclusions such as fiducials, mounting holes or "
-                        "DNP parts can cause this.)",
+                        "Mark parts left out on purpose as do-not-populate or excluded "
+                        "from position files.",
                         file=pos_info["path"],
                         missing=missing[:20],
                         extra=extra[:20],

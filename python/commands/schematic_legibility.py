@@ -17,21 +17,53 @@ and value, every net/global/hierarchical label and every free text, and reports:
 - a field stored at 180 degrees (drawn upside down; a free text is never: KiCad 10
   draws one at 180 as at 0, and at 270 as at 90)
 
-Calibrated against renders of a released three-sheet design: the text-size
-model is the one in ``schematic_text_metrics``, shared with the declutter and
-field-layout tools; a field's angle and justification live in the symbol's
-frame and are carried through the symbol's rotation, then its mirror.
+Given the texts of KiCad's own plot (``schematic_drawn_text``) every text is
+measured on its drawn letters, whatever the font, pin names and numbers and
+visible custom fields join in, and two more things are reported:
+
+- texts too close: in one line they read as one word ("3V3" "100k"), one above
+  the other they touch at the tails
+- pin texts that collide inside one symbol, which only its library can cure
+
+Without a plot, texts are boxed by estimate. That model is calibrated against
+renders of a released three-sheet design and lives in ``schematic_text_metrics``,
+shared with the declutter and field-layout tools; a field's angle and
+justification live in the symbol's frame and are carried through the symbol's
+rotation, then its mirror.
 """
 
 import math
 import re
 from pathlib import Path
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import sexpdata
 from commands.schematic_paper import PAPER_DIMENSIONS_MM
 from commands.schematic_text_metrics import LABEL_FLAG, text_height, text_width
 
 S = sexpdata.Symbol
+Box = Tuple[float, float, float, float]
+
+
+class SheetText(NamedTuple):
+    """A field, label, note or symbol text as the file describes it."""
+
+    name: str
+    box: Box  # estimated; for a pin text the pin's own line, for a text box its frame
+    owner: Optional[str]  # the symbol it belongs to
+    lines: Tuple[str, ...]  # its words, line by line
+    part_of: str = ""  # the library symbol whose drawing it is part of
+
+
+class Sheet(NamedTuple):
+    page: Tuple[float, float]
+    bodies: list
+    texts: List[SheetText]
+    upside: list
+    wires: list
+    more_fields: List[SheetText]  # visible fields other than reference and value
+    symbol_texts: List[SheetText]  # pin numbers and names, and texts drawn on a symbol
+    text_boxes: List[SheetText]  # and table cells; KiCad breaks their lines itself
 
 
 def find(node, tag):
@@ -207,7 +239,7 @@ def field_box(x, y, angle, text, size, just, sym_rot, mirror):
     )
 
 
-def lib_graphics(sym_def, unit):
+def lib_graphics(sym_def, unit, tags=("rectangle", "polyline", "circle", "arc", "bezier", "pin")):
     """The graphic items (and pins) of a lib symbol that draw for one unit."""
     for sub in find(sym_def, "symbol"):
         name = str(sub[1])
@@ -215,11 +247,7 @@ def lib_graphics(sym_def, unit):
         if m and int(m.group(1)) not in (0, unit):
             continue
         for g in sub[2:]:
-            if (
-                isinstance(g, list)
-                and g
-                and str(g[0]) in ("rectangle", "polyline", "circle", "arc", "bezier", "pin")
-            ):
+            if isinstance(g, list) and g and str(g[0]) in tags:
                 yield g
 
 
@@ -283,10 +311,16 @@ def lib_segments(sym_def, unit, pins=True):
                 ]
             )
         elif tag == "pin" and pins:
-            x, y, a = at_of(g)
-            ln = float(first(g, "length")[1]) if first(g, "length") else 2.54
-            add([(x, y), (x + ln * math.cos(math.radians(a)), y + ln * math.sin(math.radians(a)))])
+            segs += pin_segment(g)
     return segs
+
+
+def pin_segment(pin):
+    """A lib pin's line: from its connection point to the body."""
+    x, y, a = at_of(pin)
+    ln = float(first(pin, "length")[1]) if first(pin, "length") else 2.54
+    end = (x + ln * math.cos(math.radians(a)), y + ln * math.sin(math.radians(a)))
+    return [((x, y), end)]
 
 
 def lib_bbox(sym_def, unit, pins=True):
@@ -436,7 +470,7 @@ def collect(path):
     ls = first(data, "lib_symbols")
     for sd in find(ls, "symbol") if ls else []:
         libs[str(sd[1])] = sd
-    bodies, texts, upside = [], [], []
+    bodies, texts, upside, more_fields, symbol_texts = [], [], [], [], []
     for sym in find(data, "symbol"):
         lid = first(sym, "lib_name") or first(sym, "lib_id")
         name = str(lid[1]) if lid else ""
@@ -457,28 +491,45 @@ def collect(path):
                 core_box = place_box(core, x, y, rot, mirror) if core else None
                 drawn = place_segments(lib_segments(sd, unit, pins=False), x, y, rot, mirror)
                 bodies.append((ref, place_box(lb, x, y, rot, mirror), segs, core_box, drawn))
+            part_of = str(first(sym, "lib_id")[1])
+            alternates = {str(p[1]): first(p, "alternate") for p in find(sym, "pin")}
+            for pin in lib_graphics(sd, unit, tags=("pin",)):
+                box = segments_box(place_segments(pin_segment(pin), x, y, rot, mirror))
+                number = str(first(pin, "number")[1])
+                called = display_text(str((alternates.get(number) or first(pin, "name"))[1]))
+                for name, words in (
+                    (f"pin {number}", number),
+                    (f'pin {number} "{called}"', called),
+                ):
+                    symbol_texts.append(SheetText(f"{ref} {name}", box, ref, (words,), part_of))
+            for drawn in lib_graphics(sd, unit, tags=("text",)):
+                tx, ty, _angle = at_of(drawn)
+                lines = tuple(display_text(str(drawn[1])).split("\n"))
+                spot = place_point(tx, ty, x, y, rot, mirror)
+                symbol_texts.append(
+                    SheetText(f'{ref} "{lines[0]}"', (*spot, *spot), ref, lines, part_of)
+                )
         for prop in find(sym, "property"):
-            if hidden(prop) or str(prop[1]) not in ("Reference", "Value") or not str(prop[2]):
+            if hidden(prop) or not str(prop[2]):
                 continue
             px, py, pa = at_of(prop)
+            words = str(prop[2])
+            box = field_box(px, py, pa, words, text_size(prop), justify(prop), rot, mirror)
+            lines = tuple(display_text(words).split("\n"))
+            text = SheetText(f"{ref}.{prop[1]}", box, ref, lines)
+            if str(prop[1]) not in ("Reference", "Value"):
+                more_fields.append(text)
+                continue
+            texts.append(text)
             if int(round(pa)) % 360 == 180:
                 # seen on a 180-degree resistor: a field stored at 180 is drawn upside
                 # down (270 on a 90-degree part renders upright, so only 180 is flagged)
                 upside.append((f"{ref}.{prop[1]}", (px - 1, py - 1, px + 1, py + 1)))
-            texts.append(
-                (
-                    f"{ref}.{prop[1]}",
-                    field_box(
-                        px, py, pa, str(prop[2]), text_size(prop), justify(prop), rot, mirror
-                    ),
-                    ref,
-                )
-            )
     for tag in ("label", "global_label", "hierarchical_label"):
         for lab in find(data, tag):
             x, y, a = at_of(lab)
             texts.append(
-                (
+                SheetText(
                     f"{tag[:-6] or 'label'}:{lab[1]}",
                     text_box(
                         x,
@@ -491,6 +542,7 @@ def collect(path):
                         is_label=True,
                     ),
                     None,
+                    (display_text(str(lab[1])),),
                 )
             )
     for t in find(data, "text"):
@@ -506,42 +558,234 @@ def collect(path):
         line_h = size[1] * 1.35
         h = (len(lines) - 1) * line_h + size[1]
         box = block_box(x, y, int(round(a)) % 180, w, h, justify(t))
-        texts.append((f"text:{lines[0][:20]}", box, None))
+        texts.append(SheetText(f"text:{lines[0][:20]}", box, None, tuple(lines)))
+    text_boxes = []
+    frames = find(data, "text_box")
+    for table in find(data, "table"):
+        frames += find(first(table, "cells") or [], "table_cell")
+    for t in frames:
+        x, y, _angle = at_of(t)
+        width, height = (float(v) for v in first(t, "size")[1:3])  # negative if drawn leftwards
+        words = " ".join(display_text(str(t[1])).split())
+        frame = (min(x, x + width), min(y, y + height), max(x, x + width), max(y, y + height))
+        text_boxes.append(SheetText(f"text box:{words[:20]}", frame, None, (words,)))
     wires = []
     for w in find(data, "wire"):
         pts = first(w, "pts")
         xy = [(float(q[1]), float(q[2])) for q in find(pts, "xy")] if pts else []
         wires += list(zip(xy, xy[1:]))
-    return (pw, ph), bodies, texts, upside, wires
+    return Sheet((pw, ph), bodies, texts, upside, wires, more_fields, symbol_texts, text_boxes)
 
 
-def check(path):
-    (pw, ph), bodies, texts, upside, wires = collect(path)
+class PlacedText(NamedTuple):
+    """One line of text where a reader sees it."""
+
+    name: str
+    box: Box
+    owner: Optional[str]
+    item: int  # lines of one note share it
+    size: float = 0.0  # 0: estimated box, size and direction not used
+    vertical: bool = False
+    part_of: str = ""  # the library symbol whose drawing it is part of
+
+
+# How near two drawn texts may come, as a share of the smaller one's size. In one
+# line a gap below this reads as no gap ("3V3" "100k"); a text above another one is
+# fine until the letters' tails touch. Judged on crops of KiCad's demo sheets.
+WORD_GAP, LINE_GAP = 0.2, 0.12
+# Texts stand next to each other when at least this share of the size does.
+NEXT_TO = 0.3
+# Smaller text is not there to be read (authors hide pin numbers at 0.02 mm).
+READABLE_MM = 0.5
+# A drawn text this far from where the file puts it is another object's text.
+REACH_MM = 5.0
+
+
+def box_gap(a, b):
+    """Clear distance between two boxes, 0 when they touch or overlap."""
+    return math.hypot(max(a[0] - b[2], b[0] - a[2], 0), max(a[1] - b[3], b[1] - a[3], 0))
+
+
+def identify(drawn: Sequence[Any], sheet: Sheet) -> List[PlacedText]:
+    """Say which object each text of KiCad's plot belongs to.
+
+    The plot names no objects, so a text is known by its words and its place: each
+    line of a field, label or note takes the nearest drawing of its words, then the
+    texts of a symbol's drawing (pin numbers and names) take theirs, then a text box
+    the lines in its frame. A field whose words are not drawn (a text variable,
+    another instance's reference) takes the unclaimed text on its spot. What is left
+    (sheet names) is named by what it says. A text KiCad did not draw is not on the
+    sheet.
+    """
+    own = sheet.texts + sheet.more_fields
+    items = own + sheet.symbol_texts + sheet.text_boxes
+    by_words: Dict[str, List[int]] = {}
+    for d, text in enumerate(drawn):
+        by_words.setdefault(text.text, []).append(d)
+    left = [text.copies for text in drawn]
+    claims: List[Tuple[int, int]] = []  # (item, drawn text)
+    found = set()
+
+    def claim(lines, candidates_of, reach):
+        pairs = []
+        for i, line in lines:
+            box = items[i].box
+            centre = (box[0] + box[2], box[1] + box[3])
+            for d in candidates_of(line):
+                other = drawn[d].box
+                gap = box_gap(box, other)
+                if gap <= reach:
+                    away = math.dist(centre, (other[0] + other[2], other[1] + other[3]))
+                    pairs.append((gap, away, i, line, d))
+        for _gap, _away, i, line, d in sorted(pairs):
+            # A symbol's texts are plotted twice, a label or note once: two equal
+            # labels on one spot are two copies, a value on its own is not.
+            uses = 2 if items[i].owner else 1
+            if (i, line) in found or left[d] <= 0 or left[d] < min(uses, drawn[d].copies):
+                continue
+            left[d] -= uses
+            found.add((i, line))
+            claims.append((i, d))
+
+    def lines_of(first_item, some):
+        return [
+            (first_item + k, line)
+            for k, item in enumerate(some)
+            for line in item.lines
+            if line.strip()
+        ]
+
+    def unclaimed():
+        return [d for d, text in enumerate(drawn) if left[d] == text.copies]
+
+    def same_words(line):
+        return by_words.get(line, ())
+
+    claim(lines_of(0, own), same_words, REACH_MM)
+    claim(lines_of(len(own), sheet.symbol_texts), same_words, REACH_MM)
+    for i, words in lines_of(len(items) - len(sheet.text_boxes), sheet.text_boxes):
+        x0, y0, x1, y1 = items[i].box
+        for d in unclaimed():
+            box = drawn[d].box
+            inside = x0 < (box[0] + box[2]) / 2 < x1 and y0 < (box[1] + box[3]) / 2 < y1
+            if inside and " ".join(drawn[d].text.split()) in words:
+                left[d] = 0
+                claims.append((i, d))
+    rest = unclaimed()
+    claim([e for e in lines_of(0, own) if e not in found], lambda _line: rest, 0.0)
+
+    placed = [
+        PlacedText(
+            items[i].name,
+            drawn[d].box,
+            items[i].owner,
+            i,
+            drawn[d].size,
+            drawn[d].vertical,
+            items[i].part_of,
+        )
+        for i, d in sorted(claims)
+    ]
+    claimed = {d for _i, d in claims}
+    for d, text in enumerate(drawn):
+        if d not in claimed:
+            name = f'"{text.text[:20]}"'
+            placed.append(
+                PlacedText(name, text.box, None, len(items) + d, text.size, text.vertical)
+            )
+    return [text for text in placed if text.size >= READABLE_MM]
+
+
+def too_close(a: PlacedText, b: PlacedText) -> bool:
+    """True when a reader takes two drawn texts for one, or their letters touch."""
+    dx = max(a.box[0] - b.box[2], b.box[0] - a.box[2])
+    dy = max(a.box[1] - b.box[3], b.box[1] - a.box[3])
+    size = min(a.size, b.size)
+    if min(dx, dy) > -NEXT_TO * size:  # only their corners meet
+        return False
+    beside = dx > dy
+    in_line = not (a.vertical and b.vertical) if beside else a.vertical or b.vertical
+    if a.part_of and a.owner == b.owner:
+        # KiCad's own op-amps have "+" and "V+" 0.21 mm apart and nobody misreads
+        # them: inside one symbol only letters that touch count.
+        in_line = False
+    return max(dx, dy) < size * (WORD_GAP if in_line else LINE_GAP)
+
+
+def text_pairs(texts: List[PlacedText]) -> List[Tuple[str, PlacedText, PlacedText]]:
+    """("text over text" or "texts too close", a, b) for each such pair of objects."""
+    reach = WORD_GAP * max((t.size for t in texts), default=0.0)
+    order = sorted(range(len(texts)), key=lambda i: texts[i].box[0])
+    pairs = []
+    for n, i in enumerate(order):
+        for j in order[n + 1 :]:
+            if texts[j].box[0] > texts[i].box[2] + reach:
+                break
+            a, b = texts[min(i, j)], texts[max(i, j)]
+            if a.item == b.item:
+                continue
+            # a symbol's own fields count too: a value drawn over its own reference
+            # is as unreadable as one drawn over a neighbour's
+            if overlap(a.box, b.box, pad=0.15):
+                pairs.append((min(i, j), max(i, j), "text over text"))
+            elif a.size and b.size and too_close(a, b):
+                pairs.append((min(i, j), max(i, j), "texts too close"))
+    return [(kind, texts[i], texts[j]) for i, j, kind in sorted(pairs)]
+
+
+def check(path, drawn: Optional[Sequence[Any]] = None):
+    sheet = collect(path)
+    (pw, ph), bodies, wires = sheet.page, sheet.bodies, sheet.wires
+    if drawn is None:
+        texts = [PlacedText(t.name, t.box, t.owner, i) for i, t in enumerate(sheet.texts)]
+    else:
+        texts = identify(drawn, sheet)
+    # A line that only touches a text's edge is not across it. An estimated box has
+    # room around the letters, a drawn one ends at their ink.
+    edge = 0.3 if drawn is None else 0.1
     frame = (10, 10, pw - 10, ph - 10)
     # KiCad's default drawing sheet: the title block's top-left corner is at
     # (pw - 120, ph - 44) on every paper size, and it runs to the frame (lines
     # measured on kicad-cli SVG exports of an A4 and an A3 sheet).
     title = (pw - 120, ph - 44, pw - 10, ph - 10)
-    problems = [("upside down", n, b) for n, b in upside]
-    items = [("body", n, b, n) for n, b, _s, _c, _d in bodies] + [
-        ("text", n, b, o) for n, b, o in texts
-    ]
-    for kind, name, box, owner in items:
+    problems = [("upside down", n, b) for n, b in sheet.upside]
+    seen = set()
+
+    def report(kind, name, box, *key):
+        """Add a problem once per object, not once per line of a note."""
+        if (kind, *key) not in seen:
+            seen.add((kind, *key))
+            problems.append((kind, name, box))
+
+    # The texts of a symbol's drawing lie on its body by design; they are only
+    # compared with other texts.
+    placed = [t for t in texts if not t.part_of]
+    for n, box in [(b[0], b[1]) for b in bodies] + [(t.name, t.box) for t in placed]:
         if overlap(box, title):
-            problems.append(("on title block", name, box))
+            report("on title block", n, box, n, box)
         if box[0] < frame[0] or box[1] < frame[1] or box[2] > frame[2] or box[3] > frame[3]:
-            problems.append(("outside frame", name, box))
-    for i in range(len(texts)):
-        for j in range(i + 1, len(texts)):
-            a, b = texts[i], texts[j]
-            # a symbol's own fields count too: a value drawn over its own reference
-            # is as unreadable as one drawn over a neighbour's
-            if overlap(a[1], b[1], pad=0.15):
-                problems.append(("text over text", f"{a[0]} / {b[0]}", a[1]))
-    for n, tb, owner in texts:
-        # the text's interior: a line that only touches its edge is not across it
-        ib = (tb[0] + 0.3, tb[1] + 0.3, tb[2] - 0.3, tb[3] - 0.3)
-        for bn, bb, bs, core, _d in bodies:
+            report("outside frame", n, box, n, box)
+    in_symbol: Dict[str, Dict[str, List[Tuple[PlacedText, PlacedText]]]] = {}
+    for kind, a, b in text_pairs(texts):
+        if a.part_of and b.part_of and a.owner and a.owner == b.owner:
+            in_symbol.setdefault(a.part_of, {}).setdefault(a.owner, []).append((a, b))
+        else:
+            report(kind, f"{a.name} / {b.name}", a.box, a.item, b.item)
+    for part_of, by_ref in in_symbol.items():
+        refs = list(by_ref)
+        pairs = by_ref[refs[0]]
+        names = " / ".join(t.name[len(refs[0]) + 1 :] for t in pairs[0])
+        others = f" and {len(pairs) - 1} more" if len(pairs) > 1 else ""
+        placed_as = ", ".join(refs[:4]) + (f" and {len(refs) - 4} more" if len(refs) > 4 else "")
+        name = f"{part_of} ({placed_as}): {names}{others}"
+        report("pin texts collide in symbol", name, pairs[0][0].box, part_of)
+    for text in placed:
+        n, tb, owner = text.name, text.box, text.owner
+        ib = (tb[0] + edge, tb[1] + edge, tb[2] - edge, tb[3] - edge)
+        for k, (bn, _bb, bs, core, _d) in enumerate(bodies):
+            crosses = (
+                ib[0] < ib[2] and ib[1] < ib[3] and any(segment_crosses_box(s, ib) for s in bs)
+            )
             if bn == owner:
                 # A symbol's own field may sit inside its body (an IC's name;
                 # Device:R's value at (0 0 90) inside its rectangle) or beside
@@ -551,33 +795,31 @@ def check(path):
                 # body's box: the box of a small part is mostly empty, and
                 # box-based rules reported 74 stock parts on KiCad's StickHub
                 # demo alone.
-                if ib[0] < ib[2] and ib[1] < ib[3] and any(segment_crosses_box(s, ib) for s in bs):
-                    problems.append(("field over own body", n, tb))
+                if crosses:
+                    report("field over own body", n, tb, text.item, k)
                 continue
             # Another symbol: the same test on its drawn lines (pin stubs included,
             # since text across a stub is drawn over it), plus text centred inside
             # its outline. Its box with the stubs is mostly empty space beside the
             # pins: on KiCad's StickHub demo all 14 box-based reports were text
             # clearing a neighbour's stub, none visible on the render.
-            crosses = (
-                ib[0] < ib[2] and ib[1] < ib[3] and any(segment_crosses_box(s, ib) for s in bs)
-            )
             cx, cy = (tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2
             inside = core is not None and core[0] < cx < core[2] and core[1] < cy < core[3]
             if crosses or inside:
-                problems.append(("text over body", f"{n} / {bn}", tb))
-    for n, tb, owner in texts:
+                report("text over body", f"{n} / {bn}", tb, text.item, k)
+    for text in placed:
         # a wire through the middle of a text (not one that only touches its edge,
         # as a label's own wire does)
-        ib = (tb[0] + 0.3, tb[1] + 0.3, tb[2] - 0.3, tb[3] - 0.3)
+        tb = text.box
+        ib = (tb[0] + edge, tb[1] + edge, tb[2] - edge, tb[3] - edge)
         if ib[0] >= ib[2] or ib[1] >= ib[3]:
             continue
         for (ax, ay), (bx, by) in wires:
             if ax == bx and ib[0] < ax < ib[2] and min(ay, by) < ib[3] and max(ay, by) > ib[1]:
-                problems.append(("text over wire", n, tb))
+                report("text over wire", text.name, tb, text.item)
                 break
             if ay == by and ib[1] < ay < ib[3] and min(ax, bx) < ib[2] and max(ax, bx) > ib[0]:
-                problems.append(("text over wire", n, tb))
+                report("text over wire", text.name, tb, text.item)
                 break
     for i in range(len(bodies)):
         for j in range(i + 1, len(bodies)):
@@ -594,11 +836,15 @@ def check(path):
     return (pw, ph), problems
 
 
-def check_legibility(path, max_problems=200):
-    """Run the check on one sheet; returns counts by kind and each problem's box."""
+def check_legibility(path, max_problems=200, drawn: Optional[Sequence[Any]] = None):
+    """Run the check on one sheet; returns counts by kind and each problem's box.
+
+    drawn: the texts of KiCad's plot of this sheet (read_drawn_texts); without
+    them the texts' boxes are estimated.
+    """
     from collections import Counter
 
-    page, problems = check(path)
+    page, problems = check(path, drawn)
     return {
         "page": {"width": page[0], "height": page[1]},
         "total": len(problems),

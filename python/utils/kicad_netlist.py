@@ -113,7 +113,7 @@ class Netlist:
     #: One entry per symbol: reference, value, footprint, uuid (the symbol's),
     #: path (``/sheet-uuid/.../symbol-uuid``, what a PCB footprint links by),
     #: sheetname, sheetfile, fields ({name: value}), and the flags
-    #: exclude_from_bom / dnp / exclude_from_board.
+    #: exclude_from_bom / exclude_from_pos_files / dnp / exclude_from_board.
     components: List[Dict[str, Any]] = field(default_factory=list)
     #: (reference, pin number) -> net name, escaped as pcbnew writes it
     pad_nets: Dict[Tuple[str, str], str] = field(default_factory=dict)
@@ -123,7 +123,7 @@ class Netlist:
     sheets: List[str] = field(default_factory=list)
 
 
-_FLAGS = ("exclude_from_bom", "dnp", "exclude_from_board")
+_FLAGS = ("exclude_from_bom", "exclude_from_pos_files", "dnp", "exclude_from_board")
 
 
 def parse_netlist(text: str) -> Netlist:

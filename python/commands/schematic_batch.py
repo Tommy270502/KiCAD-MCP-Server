@@ -21,13 +21,12 @@ from typing import Any, Dict, List, Tuple
 import sexpdata
 from commands.dynamic_symbol_loader import DynamicSymbolLoader
 from commands.pin_locator import PinLocator
+from commands.schematic_field_placer import place_names
 from commands.schematic_text_utils import (
     _extract_property_position,
     _find_facing_label,
     _find_placed_symbol_block,
     _find_project_root,
-    _move_property_in_block,
-    _property_hidden,
     _straight_ahead,
 )
 from commands.wire_manager import REPLACE_TOLERANCE_MM, WireManager
@@ -42,30 +41,6 @@ _GRID = 1.27  # 50-mil KiCad schematic grid (mm)
 def _snap(val: float) -> float:
     """Round a coordinate to the nearest 50-mil (1.27mm) schematic grid point."""
     return round(round(val / _GRID) * _GRID, 4)
-
-
-def _field_positions_for_pins(cx, cy, all_pins):
-    """Compute (Reference, Value) field positions from pin axis. Returns list of (name,x,y,angle)."""
-    off = 2.54
-    if len(all_pins) == 2:
-        coords = list(all_pins.values())
-        p1x = float(coords[0][0]) if isinstance(coords[0], (list, tuple)) else float(coords[0]["x"])
-        p1y = float(coords[0][1]) if isinstance(coords[0], (list, tuple)) else float(coords[0]["y"])
-        p2x = float(coords[1][0]) if isinstance(coords[1], (list, tuple)) else float(coords[1]["x"])
-        p2y = float(coords[1][1]) if isinstance(coords[1], (list, tuple)) else float(coords[1]["y"])
-        if abs(p1y - p2y) > abs(p1x - p2x):  # vertical pin axis -> labels left/right
-            return [("Reference", round(cx - off, 4), cy, 0), ("Value", round(cx + off, 4), cy, 0)]
-        return [("Reference", cx, round(cy - off, 4), 0), ("Value", cx, round(cy + off, 4), 0)]
-    if all_pins:  # multi-pin -> above topmost / below bottommost
-        pin_ys = [
-            float(c[1]) if isinstance(c, (list, tuple)) else float(c["y"])
-            for c in all_pins.values()
-        ]
-        return [
-            ("Reference", cx, round(min(pin_ys) - off, 4), 0),
-            ("Value", cx, round(max(pin_ys) + off, 4), 0),
-        ]
-    return [("Reference", cx, round(cy - off, 4), 0), ("Value", cx, round(cy + off, 4), 0)]
 
 
 def _bbox_from_pins(all_pins, cx, cy):
@@ -176,6 +151,7 @@ class SchematicBatchCommands:
                         y=y,
                         unit=unit,
                         angle=rotation,
+                        mirror_y=bool(comp.get("mirrorY", False)),
                         project_path=project_path,
                     )
 
@@ -197,37 +173,6 @@ class SchematicBatchCommands:
 
                     locator._schematic_cache.pop(str(schematic_file), None)
                     all_pins = locator.get_all_symbol_pins(schematic_file, reference) or {}
-
-                    block_text = None
-                    raw_content = schematic_file.read_text(encoding="utf-8")
-                    block_text, block_start, block_end = _find_placed_symbol_block(
-                        raw_content, reference, unit
-                    )
-                    # Power symbols keep the library's field layout (their reference is
-                    # hidden and their value sits on the symbol's axis); moving a field
-                    # keeps its visibility: forcing it visible showed every power
-                    # symbol's #PWRnn reference on the sheet.
-                    if auto_position_fields and block_text and not str(symbol).startswith("power:"):
-                        cx, cy = _snap(x), _snap(y)
-                        new_block = block_text
-                        for prop, px, py, pa in _field_positions_for_pins(cx, cy, all_pins):
-                            new_block, _ = _move_property_in_block(
-                                new_block, prop, px, py, pa, not _property_hidden(new_block, prop)
-                            )
-                        if new_block != block_text:
-                            raw_content = (
-                                raw_content[:block_start] + new_block + raw_content[block_end + 1 :]
-                            )
-                            schematic_file.write_bytes(raw_content.encode("utf-8"))
-                            block_text = new_block
-
-                    if block_text:
-                        ref_pos = _extract_property_position(block_text, "Reference")
-                        val_pos = _extract_property_position(block_text, "Value")
-                        if ref_pos:
-                            entry["ref_position"] = ref_pos
-                        if val_pos:
-                            entry["value_position"] = val_pos
 
                     if include_pins:
                         pins_def = locator.get_symbol_pins(schematic_file, symbol) or {}
@@ -265,6 +210,26 @@ class SchematicBatchCommands:
             except Exception as e:
                 logger.warning(f"Instance entries for {schematic_file} not checked: {e}")
 
+            if auto_position_fields and results:
+                new_units = {(r["reference"], r["unit"]) for r in results}
+                try:
+                    place_names(schematic_file, lambda ref, unit: (ref, unit) in new_units)
+                except Exception as e:
+                    logger.warning(f"Names on {schematic_file} not placed: {e}")
+            raw_content = schematic_file.read_text(encoding="utf-8")
+            for entry in results:
+                block_text, _, _ = _find_placed_symbol_block(
+                    raw_content, entry["reference"], entry["unit"]
+                )
+                if not block_text:
+                    continue
+                ref_pos = _extract_property_position(block_text, "Reference")
+                val_pos = _extract_property_position(block_text, "Value")
+                if ref_pos:
+                    entry["ref_position"] = ref_pos
+                if val_pos:
+                    entry["value_position"] = val_pos
+
             placement_bbox = None
             bbs = [r["body_bbox"] for r in results if "body_bbox" in r]
             if bbs:
@@ -275,7 +240,7 @@ class SchematicBatchCommands:
                     "y_max": max(b["y_max"] for b in bbs),
                 }
 
-            return {
+            response: Dict[str, Any] = {
                 "success": len(errors) == 0,
                 "added": results,
                 "errors": errors,
@@ -283,6 +248,18 @@ class SchematicBatchCommands:
                 "error_count": len(errors),
                 "placement_bbox": placement_bbox,
             }
+            try:
+                from commands.schematic_analysis import open_pin_warnings, open_pins_on_wires
+
+                open_pins = open_pins_on_wires(
+                    schematic_file, references={r["reference"] for r in results}
+                )
+                if open_pins:
+                    response["pinsPassedOver"] = open_pins
+                    response["warnings"] = open_pin_warnings(open_pins)
+            except Exception as e:
+                logger.warning(f"Pins on wires in {schematic_file} not checked: {e}")
+            return response
 
         except Exception as e:
             logger.error(f"Error in batch_add_components: {e}")
@@ -1096,7 +1073,10 @@ class SchematicBatchCommands:
                 "placement_bbox": add_result.get("placement_bbox"),
                 "errors": add_errors,
                 "failed_connections": conn_failed,
-                "warnings": connect_result.get("warnings", []),
+                "warnings": [
+                    *add_result.get("warnings", []),
+                    *connect_result.get("warnings", []),
+                ],
             }
 
         except Exception as e:

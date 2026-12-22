@@ -944,6 +944,7 @@ class DynamicSymbolLoader:
             """Return (abs_x, abs_y, text_angle, effects_str, hidden) for a property."""
             if name in lib_props:
                 dx, dy, text_ang, eff, hidden = lib_props[name]
+                dy = -dy  # a library counts y upwards, a sheet downwards
             else:
                 dx, dy, text_ang, eff = fallback_dx, fallback_dy, fallback_angle, _DEFAULT_EFFECTS
                 hidden = False

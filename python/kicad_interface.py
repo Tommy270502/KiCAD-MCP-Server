@@ -453,9 +453,19 @@ try:
     from commands.schematic_field_layout import SchematicFieldLayoutCommands
     from commands.schematic_hierarchy import SchematicHierarchyCommands
     from commands.schematic_lint import SchematicLintCommands
+    from commands.schematic_no_connects import (
+        delete_no_connect,
+        list_no_connects,
+        move_no_connect,
+    )
     from commands.schematic_rectangles import (
         list_schematic_rectangles,
         set_schematic_rectangle,
+    )
+    from commands.schematic_texts import delete_schematic_text, edit_schematic_text
+    from commands.schematic_title_block import (
+        get_schematic_title_block,
+        set_schematic_title_block,
     )
     from commands.set_symbol_pin_type import set_symbol_pin_type
     from commands.stackup import StackupCommands
@@ -907,6 +917,13 @@ class KiCADInterface(
             "set_schematic_paper": self._handle_set_schematic_paper,
             "list_schematic_rectangles": list_schematic_rectangles,
             "set_schematic_rectangle": set_schematic_rectangle,
+            "edit_schematic_text": edit_schematic_text,
+            "delete_schematic_text": delete_schematic_text,
+            "list_no_connects": list_no_connects,
+            "move_no_connect": move_no_connect,
+            "delete_no_connect": delete_no_connect,
+            "get_schematic_title_block": get_schematic_title_block,
+            "set_schematic_title_block": set_schematic_title_block,
             "add_sheet_pin": self._handle_add_sheet_pin,
             "import_svg_logo": self._handle_import_svg_logo,
             # UI/Process management commands
@@ -1438,6 +1455,17 @@ class KiCADInterface(
             if refusal:
                 return refusal
 
+            edits_loaded_file = self._edits_loaded_board_file(command, params)
+            if edits_loaded_file and self._memory_holds_unsaved_changes():
+                return {
+                    "success": False,
+                    "message": (
+                        f"{command} edits the board file, but the open board has changes that are "
+                        "not in it yet. Run save_project to keep them or reload_board to drop "
+                        "them, then call again."
+                    ),
+                }
+
             # Get the handler for the command
             handler = self.command_routes.get(command)
 
@@ -1445,6 +1473,14 @@ class KiCADInterface(
                 # Execute the command
                 result = handler(params)
                 logger.debug(f"Command result: {result}")
+                if edits_loaded_file and isinstance(result, dict) and result.get("success"):
+                    self._follow_board_file(result)
+                if (
+                    command in self._LIBRARY_CHANGING_COMMANDS
+                    and isinstance(result, dict)
+                    and result.get("success")
+                ):
+                    self._reload_libraries()
                 # Tell the caller the session moved to boardPath: its next command
                 # without boardPath acts on that board.
                 note = getattr(self, "_board_switch_note", None)
@@ -1572,6 +1608,9 @@ class KiCADInterface(
                         # reply said "nothing saved".
                         if isinstance(result, dict) and result.get("dryRun") is True:
                             return result
+                        writes = self._BOARD_WRITE_CONDITIONS.get(command)
+                        if writes and not writes(params):
+                            return result
                         # Auto-save after every board mutation via SWIG.
                         # Prevents data loss if Claude hits context limit before
                         # an explicit save_project call.  When auto-save refuses
@@ -1586,7 +1625,7 @@ class KiCADInterface(
                             command == "set_stackup_layer"
                             and isinstance(result, dict)
                             and result.get("success")
-                            and not self._reload_stackup_file()
+                            and not self._reload_board_file()
                         ):
                             result.setdefault("warnings", []).append(
                                 "Stackup was written to the board file, but the "
@@ -1662,12 +1701,38 @@ class KiCADInterface(
         "move_footprint_text",
         "add_copper_pour",
         "refill_zones",
-        "import_svg_logo",
         "sync_schematic_to_board",
         "create_board_from_schematic",
         "connect_passthrough",
         "connect_to_net",
         "set_footprint_type",
+        # These changed only the board in memory, too: the reply said success,
+        # is_dirty said nothing was unsaved, and DRC and the exports worked on a
+        # file without the change.
+        "add_gnd_stitching_vias",
+        "align_components",
+        "copy_routing_pattern",
+        "duplicate_component",
+        "place_component_array",
+        "route_differential_pair",
+        "set_board_size",
+        "set_design_rules",
+        "suggest_placement",
+    }
+
+    # Edits of the board file itself. When it is the open board's file, the board
+    # in memory has to follow, or the next auto-save takes our own edit for a
+    # foreign one and refuses (_follow_board_file).
+    _BOARD_FILE_EDITS = {
+        "add_fiducials",
+        "auto_place_footprint_texts",
+        "hierarchical_place",
+        "import_svg_logo",
+        "mirror_back_side_text",
+        "remove_zone",
+        "resize_net_traces",
+        "ripup_net",
+        "route_polyline",
     }
 
     # Board edits with no IPC route: they change the server's SWIG copy of the
@@ -1881,14 +1946,18 @@ class KiCADInterface(
         "create_project",
         "create_schematic",
         "delete_bus",
+        "delete_no_connect",
         "delete_schematic_component",
         "delete_schematic_net_label",
+        "delete_schematic_text",
         "delete_schematic_wire",
         "edit_schematic_component",
+        "edit_schematic_text",
         "enrich_datasheets",
         "import_eagle_project",
         "lint_offgrid",
         "lint_schematic_cosmetic",
+        "move_no_connect",
         "move_schematic_component",
         "move_schematic_net_label",
         "remove_hierarchical_sheet",
@@ -1903,6 +1972,7 @@ class KiCADInterface(
         "set_schematic_property_position",
         "set_schematic_rectangle",
         "set_schematic_paper",
+        "set_schematic_title_block",
         "set_sheet_property",
         "snap_to_grid",
         "suggest_schematic_declutter",
@@ -2224,7 +2294,7 @@ class KiCADInterface(
         if last_auto_save.get("memChangesUnsaved"):
             return {
                 "dirty": True,
-                "dirtyReason": "Auto-save refused after a board mutation; memory changes are not saved",
+                "dirtyReason": "The board has memory changes that are not saved in its file",
                 "diskChangedExternally": bool(last_auto_save.get("diskChangedExternally")),
             }
 
@@ -2542,13 +2612,40 @@ class KiCADInterface(
         }
         return None
 
-    def _reload_stackup_file(self) -> bool:
-        """Reload the board after set_stackup_layer writes its file.
+    def _memory_holds_unsaved_changes(self) -> bool:
+        """Whether the open board has edits that exist nowhere but in memory."""
+        status = getattr(self, "_last_auto_save_status", None) or {}
+        return bool(status.get("memChangesUnsaved"))
 
-        The stackup is not writable through pcbnew, so the command edits the
-        ``.kicad_pcb`` directly. Auto-save would then see a foreign change and
-        refuse, or save the old in-memory board over the edit. Loading the
-        file back makes the following save persist the new stackup.
+    def _edits_loaded_board_file(self, command: str, params: Dict[str, Any]) -> bool:
+        """Whether ``command`` is about to edit the file of the board that is open here."""
+        if command not in self._BOARD_FILE_EDITS:
+            return False
+        target = next((params[k] for k in self._BOARD_TARGET_PARAMS if params.get(k)), None)
+        current = self._current_board_path()
+        return bool(target and current) and self._normalize_board_path(
+            target
+        ) == self._normalize_board_path(current)
+
+    def _follow_board_file(self, result: Dict[str, Any]) -> None:
+        """Load the open board again when a command of ours changed its file."""
+        known = self._board_disk_signature
+        now = self._disk_signature(self._current_board_path() or "")
+        if known and now and known[1] == now[1]:
+            return
+        if not self._reload_board_file():
+            result.setdefault("warnings", []).append(
+                "The board file was changed, but the server could not load it again. "
+                "Call open_project before the next edit."
+            )
+
+    def _reload_board_file(self) -> bool:
+        """Load the board again after one of our own commands edited its file.
+
+        pcbnew cannot write the stackup, and the saved-board tools work on the
+        text, so those commands edit the ``.kicad_pcb`` directly. Auto-save would
+        then see a foreign change and refuse, or save the old in-memory board
+        over the edit.
         """
         path = self._current_board_path()
         if not path:
@@ -2645,6 +2742,29 @@ class KiCADInterface(
         self._refresh_symbol_library_for_project(project_path)
         self._refresh_footprint_libraries_for_project(project_path)
 
+    # These change a library or a library table. Both are read once and kept, so
+    # they are read again after them, or what was just made is "not found".
+    _LIBRARY_CHANGING_COMMANDS = {
+        "create_footprint",
+        "create_footprint_from_image",
+        "create_symbol",
+        "delete_symbol",
+        "register_footprint_library",
+        "register_symbol_library",
+    }
+
+    def _reload_libraries(self) -> None:
+        """Read the library tables and contents again for the project in use."""
+        symbols = self.symbol_library_commands
+        symbols.library_manager = SymbolLibraryManager(symbols.library_manager.project_path)
+        self._use_footprint_library(FootprintLibraryManager(self.footprint_library.project_path))
+
+    def _use_footprint_library(self, footprint_library: Any) -> None:
+        """Give every command that looks up footprints the same library list."""
+        self.footprint_library = footprint_library
+        self.component_commands.library_manager = footprint_library
+        self.library_commands.library_manager = footprint_library
+
     def _refresh_footprint_libraries_for_project(self, project_path: Optional[Path]) -> None:
         """Load the project's fp-lib-table (plus the global one) into every
         footprint consumer, so project-local .pretty libraries are visible to
@@ -2659,10 +2779,7 @@ class KiCADInterface(
         if component_commands is None or library_commands is None:
             return
         try:
-            footprint_library = FootprintLibraryManager(project_path=project_path)
-            self.footprint_library = footprint_library
-            component_commands.library_manager = footprint_library
-            library_commands.library_manager = footprint_library
+            self._use_footprint_library(FootprintLibraryManager(project_path=project_path))
         except Exception as e:
             logger.warning(f"Failed to refresh footprint libraries for {project_path}: {e}")
 
@@ -2880,6 +2997,8 @@ class KiCADInterface(
                 result.setdefault("warnings", []).append(
                     save_status.get("warning") or save_status.get("error") or "Batch move not saved"
                 )
+        elif result.get("success") and not params.get("dryRun"):
+            self._last_auto_save_status = {"saved": False, "memChangesUnsaved": True}
         return result
 
     def _handle_create_board_from_schematic(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -3565,6 +3684,9 @@ class KiCADInterface(
                 rectangles=params.get("rectangles", []),
                 polylines=params.get("polylines", []),
                 overwrite=params.get("overwrite", False),
+                hide_pin_names=params.get("hidePinNames", False),
+                hide_pin_numbers=params.get("hidePinNumbers", False),
+                pin_name_offset=params.get("pinNameOffset"),
             )
         except Exception as e:
             logger.error(f"create_symbol error: {e}")
@@ -3848,10 +3970,39 @@ class KiCADInterface(
                 return e.to_response()
 
             connections = get_connections_for_net(schematic, schematic_path, net_name)
+            if not connections:
+                return self._net_connections_by_kicad_name(schematic_path, net_name)
             return {"success": True, "connections": connections}
         except Exception as e:
             logger.error(f"Error getting net connections: {str(e)}")
             return {"success": False, "message": str(e)}
+
+    def _net_connections_by_kicad_name(self, schematic_path: str, net_name: str) -> Dict[str, Any]:
+        """The pins of a net by the name KiCad's netlist and the board have for it.
+
+        That is /VOUT for a label VOUT on the root sheet, /MCU/EN for one below,
+        and Net-(D1-A) where nobody gave a name. No pin on it is an error: an
+        empty list reads as "nothing is connected".
+        """
+        import difflib
+
+        from utils import kicad_netlist
+
+        kicad_cli = self._find_kicad_cli_static()
+        netlist = kicad_netlist.export_netlist(kicad_cli, schematic_path) if kicad_cli else None
+        pins: Dict[str, List[Dict[str, str]]] = {}
+        for (reference, pin), name in (netlist.pad_nets if netlist else {}).items():
+            pins.setdefault(name.replace("{slash}", "/"), []).append(
+                {"component": reference, "pin": pin}
+            )
+        wanted = net_name.replace("{slash}", "/")
+        if wanted in pins:
+            return {"success": True, "connections": pins[wanted]}
+        named = [name for name in pins if not name.startswith("unconnected-")]
+        near = difflib.get_close_matches(wanted, named, n=5)
+        near += [name for name in named if name.endswith("/" + wanted) and name not in near]
+        hint = f" Similar names: {', '.join(near)}." if near else ""
+        return {"success": False, "message": f"No pin is on a net named '{net_name}'.{hint}"}
 
     def _handle_get_net_at_point(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Return the net name at a given (x, y) coordinate, or null if none found."""
@@ -5887,6 +6038,7 @@ class KiCADInterface(
         try:
             from pathlib import Path
 
+            from commands.schematic_drawn_text import plot_sheet, read_drawn_texts
             from commands.schematic_legibility import check_legibility
 
             schematic_path = params.get("schematicPath")
@@ -5894,11 +6046,17 @@ class KiCADInterface(
                 return {"success": False, "message": "schematicPath is required"}
             if not Path(schematic_path).exists():
                 return {"success": False, "message": f"Schematic not found: {schematic_path}"}
-            result = check_legibility(Path(schematic_path), int(params.get("maxProblems", 200)))
+            svg, reason = plot_sheet(Path(schematic_path))
+            drawn = read_drawn_texts(svg) if svg else None
+            measured = "drawn by KiCad" if svg else f"estimated ({reason})"
+            result = check_legibility(
+                Path(schematic_path), int(params.get("maxProblems", 200)), drawn
+            )
             return {
                 "success": True,
                 **result,
-                "message": f"{result['total']} legibility problem(s)",
+                "textMeasured": measured,
+                "message": f"{result['total']} legibility problem(s), texts {measured}",
             }
         except Exception as e:
             logger.error(f"Error checking schematic legibility: {e}")
@@ -5981,25 +6139,7 @@ class KiCADInterface(
                     "message": "Missing required parameters: pcbPath, svgPath",
                 }
 
-            result = import_svg_to_pcb(pcb_path, svg_path, x, y, width, layer, stroke_width, filled)
-
-            # import_svg_to_pcb writes gr_poly entries directly to the .kicad_pcb file,
-            # bypassing the pcbnew in-memory board object.  Any subsequent board.Save()
-            # call would overwrite the file with the stale in-memory state, erasing the
-            # logo.  Reload the board from disk so pcbnew's memory matches the file.
-            if result.get("success") and self.board:
-                reloaded = self._safe_load_board(pcb_path)
-                if reloaded is not None:
-                    self.board = reloaded
-                    self._update_command_handlers()
-                    logger.info("Reloaded board into pcbnew after SVG logo import")
-                else:
-                    logger.warning(
-                        "Board reload after SVG import failed (non-fatal); "
-                        "next mutation may operate on stale in-memory state"
-                    )
-
-            return result
+            return import_svg_to_pcb(pcb_path, svg_path, x, y, width, layer, stroke_width, filled)
 
         except Exception as e:
             logger.error(f"Error importing SVG logo: {str(e)}")
@@ -7561,12 +7701,9 @@ print("ok")
             reference = params.get("reference", params.get("componentId", ""))
             fp_type = params.get("type")
 
-            if fp_type not in ("smd", "through_hole", "unspecified"):
-                return {
-                    "success": False,
-                    "message": "Invalid type",
-                    "errorDetails": "type must be one of: smd, through_hole, unspecified",
-                }
+            problem = ComponentCommands.footprint_type_problem(params)
+            if problem:
+                return problem
 
             board = self.ipc_board_api._get_board()
             footprints = board.get_footprints()
@@ -7588,7 +7725,8 @@ print("ok")
                     "smd": FootprintMountingStyle.FMS_SMD,
                     "unspecified": FootprintMountingStyle.FMS_UNSPECIFIED,
                 }
-                target_fp.proto.attributes.mounting_style = style_map[fp_type]
+                if fp_type is not None:
+                    target_fp.proto.attributes.mounting_style = style_map[fp_type]
 
                 if "exclude_from_pos_files" in params:
                     target_fp.proto.attributes.exclude_from_position_files = bool(
@@ -7610,7 +7748,15 @@ print("ok")
                     "message": f"Updated footprint type for {reference} (visible in KiCAD UI)",
                     "component": {
                         "reference": reference,
-                        "type": fp_type,
+                        "type": fp_type
+                        or next(
+                            (
+                                name
+                                for name, style in style_map.items()
+                                if style == target_fp.proto.attributes.mounting_style
+                            ),
+                            "unspecified",
+                        ),
                         "exclude_from_pos_files": target_fp.proto.attributes.exclude_from_position_files,  # noqa: E501
                         "exclude_from_bom": target_fp.proto.attributes.exclude_from_bill_of_materials,
                         "not_in_schematic": target_fp.proto.attributes.not_in_schematic,
@@ -8151,7 +8297,10 @@ def main() -> None:
     # Also redirect Python-level stdout to stderr for the same reason.
     sys.stdout = sys.stderr
 
+    from utils.kicad_roots import complete_library_dirs
+
     logger.info("Starting KiCAD interface...")
+    complete_library_dirs(os.environ)
     interface = KiCADInterface()
     # Signal to the TypeScript server that the stdin loop is live.
     _write_response(_response_fd, {"type": "ready"})

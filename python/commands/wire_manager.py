@@ -12,7 +12,7 @@ import re
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import sexpdata
 from sexpdata import Symbol
@@ -188,6 +188,46 @@ def _distance_to_segment(
         return math.hypot(px - ax, py - ay)
     t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def describe_text(item: list) -> Dict[str, Any]:
+    """One parsed ``(text ...)``: text, position, angle, font_size, bold, italic, justify, uuid."""
+    entry: Dict[str, Any] = {
+        "text": item[1],
+        "position": {"x": 0.0, "y": 0.0},
+        "angle": 0.0,
+        "font_size": 1.27,
+        "bold": False,
+        "italic": False,
+        "justify": "center",
+        "uuid": "",
+    }
+    for part in item[2:]:
+        if not isinstance(part, list) or not part:
+            continue
+        tag = str(part[0])
+        if tag == "at" and len(part) >= 3:
+            entry["position"] = {"x": float(part[1]), "y": float(part[2])}
+            entry["angle"] = float(part[3]) if len(part) >= 4 else 0.0
+        elif tag == "uuid" and len(part) >= 2:
+            entry["uuid"] = str(part[1])
+        elif tag == "effects":
+            for eff in part[1:]:
+                if not isinstance(eff, list) or not eff:
+                    continue
+                if str(eff[0]) == "font":
+                    for fp in eff[1:]:
+                        # KiCad 7 and older wrote a bare `bold`; now it is (bold yes)
+                        key, value = (str(fp[0]), fp[1:]) if isinstance(fp, list) else (str(fp), [])
+                        if key == "size" and value:
+                            entry["font_size"] = float(value[0])
+                        elif key in ("bold", "italic"):
+                            entry[key] = not value or str(value[0]).lower() == "yes"
+                elif str(eff[0]) == "justify":
+                    # only the side: (justify bottom) is centred, standing on its anchor
+                    side = [str(t) for t in eff[1:] if str(t) in ("left", "right")]
+                    entry["justify"] = side[0] if side else "center"
+    return entry
 
 
 class WireManager:
@@ -992,6 +1032,14 @@ class WireManager:
         existing = WireManager._get_existing_junctions(sch_data)
         existing_iu = set(existing.keys())
 
+        # A junction that is already on such a pin does connect it, so it is not
+        # stale: removing it would cut a connection somebody made.
+        needed_iu |= {
+            iu
+            for iu in existing_iu
+            if pin_iu.get(iu) and any(_strictly_inside(iu, seg) for seg in segments)
+        }
+
         # Remove stale junctions; work in reverse index order to avoid shifting
         stale_indices = sorted([existing[iu] for iu in existing_iu - needed_iu], reverse=True)
         for idx in stale_indices:
@@ -1332,67 +1380,11 @@ class WireManager:
             with open(schematic_path, "r", encoding="utf-8") as f:
                 sch_data = sexpdata.loads(f.read())
 
-            _SYM_TEXT = Symbol("text")
-            _SYM_EFFECTS = Symbol("effects")
-            _SYM_FONT = Symbol("font")
-            _SYM_SIZE = Symbol("size")
-            _SYM_JUSTIFY = Symbol("justify")
-            _SYM_BOLD = Symbol("bold")
-            _SYM_ITALIC = Symbol("italic")
-
-            results = []
-            for item in sch_data:
-                if not (isinstance(item, list) and len(item) >= 2 and item[0] == _SYM_TEXT):
-                    continue
-                # item[1] is the text string
-                text_val = item[1] if len(item) > 1 else ""
-
-                pos_x = pos_y = angle = 0.0
-                font_size = 1.27
-                bold = italic = False
-                justify = "left"
-                uid = ""
-
-                for part in item[2:]:
-                    if not isinstance(part, list) or not part:
-                        continue
-                    tag = part[0]
-                    if tag == _SYM_AT and len(part) >= 3:
-                        pos_x = float(part[1])
-                        pos_y = float(part[2])
-                        angle = float(part[3]) if len(part) >= 4 else 0.0
-                    elif tag == _SYM_UUID and len(part) >= 2:
-                        uid = str(part[1])
-                    elif tag == _SYM_EFFECTS:
-                        for eff in part[1:]:
-                            if not isinstance(eff, list) or not eff:
-                                continue
-                            if eff[0] == _SYM_FONT:
-                                for fp in eff[1:]:
-                                    if not isinstance(fp, list) or not fp:
-                                        continue
-                                    if fp[0] == _SYM_SIZE and len(fp) >= 2:
-                                        font_size = float(fp[1])
-                                    elif fp[0] == _SYM_BOLD and len(fp) >= 2:
-                                        bold = str(fp[1]).lower() == "yes"
-                                    elif fp[0] == _SYM_ITALIC and len(fp) >= 2:
-                                        italic = str(fp[1]).lower() == "yes"
-                            elif eff[0] == _SYM_JUSTIFY and len(eff) >= 2:
-                                justify = str(eff[1])
-
-                results.append(
-                    {
-                        "text": text_val,
-                        "position": {"x": pos_x, "y": pos_y},
-                        "angle": angle,
-                        "font_size": font_size,
-                        "bold": bold,
-                        "italic": italic,
-                        "justify": justify,
-                        "uuid": uid,
-                    }
-                )
-            return results
+            return [
+                describe_text(item)
+                for item in sch_data
+                if isinstance(item, list) and len(item) >= 2 and item[0] == Symbol("text")
+            ]
         except Exception as e:
             logger.error(f"Error listing texts: {e}")
             import traceback
@@ -1422,6 +1414,9 @@ class WireManager:
                 font_attrs += "\n\t\t\t\t(bold yes)"
             if italic:
                 font_attrs += "\n\t\t\t\t(italic yes)"
+            # KiCad's parser has no "center": a centred text has no side token, and
+            # a sheet with (justify center bottom) does not load at all.
+            side = "" if justify == "center" else f"{justify} "
             text_sexp = (
                 f'\t(text "{text_escaped}"\n'
                 f"\t\t(exclude_from_sim no)\n"
@@ -1429,7 +1424,7 @@ class WireManager:
                 f"\t\t(effects\n"
                 f"\t\t\t(font{font_attrs}\n"
                 f"\t\t\t)\n"
-                f"\t\t\t(justify {justify} bottom)\n"
+                f"\t\t\t(justify {side}bottom)\n"
                 f"\t\t)\n"
                 f'\t\t(uuid "{uid}")\n'
                 f"\t)\n"

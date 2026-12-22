@@ -186,11 +186,14 @@ class TestAddSchematicWireSnapReport:
         assert end["position"] == [100.0, 103.81]
         assert end["nearestPin"]["pin"] == "2"
 
-        (warning,) = result["warnings"]
+        warning, passed_over = result["warnings"]
         assert "start point [100.0, 93.19]" in warning
         assert "R1/1" in warning
         assert "snapTolerance" in warning
         assert warning in result["message"]
+        # Starting above pin 1, the wire also runs over it without connecting it.
+        assert "pin R1/1" in passed_over
+        assert "not connected" in passed_over
 
         # The file got exactly what the response describes.
         assert _wires(self.path) == [[[100.0, 93.19], [100.0, 103.81]]]
