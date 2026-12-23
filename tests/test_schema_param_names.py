@@ -34,6 +34,7 @@ fix the schema.
 from __future__ import annotations
 
 import glob
+import importlib
 import inspect
 import os
 import re
@@ -267,6 +268,18 @@ def handler_vocabulary(fn: Callable, depth: int = 0, seen: Optional[Set] = None)
         pass
     if depth >= 5:
         return vocab
+    # Handlers that import their module when called: the function, class or module that gets params.
+    imports = re.findall(r"^\s+from (commands[\w.]*) import (\w+)(?: as (\w+))?", src, re.M)
+    for module, name, alias in imports:
+        if not re.search(rf"\b{alias or name}(?:\.\w+)?\([^()]*\bparams\b", src):
+            continue
+        found = getattr(importlib.import_module(module), name, None)
+        if found is None:
+            found = importlib.import_module(f"{module}.{name}")
+        if inspect.isfunction(found):
+            vocab |= handler_vocabulary(found, depth + 1, seen)
+        elif inspect.isclass(found) or inspect.ismodule(found):
+            vocab |= set(_LITERAL.findall(inspect.getsource(found)))
     owner = getattr(fn, "__self__", None)
     func = getattr(fn, "__func__", fn)
     namespace = getattr(func, "__globals__", {}) or {}
@@ -315,11 +328,16 @@ def routes() -> Dict[str, Callable]:
 
 @pytest.fixture(scope="module")
 def vocabulary(routes) -> Callable[[str], Set[str]]:
+    from kicad_interface import KiCADInterface
+
     cache: Dict[str, Set[str]] = {}
 
     def lookup(name: str) -> Set[str]:
         if name not in cache:
             cache[name] = handler_vocabulary(routes[name])
+            # handle_command itself loads boardPath for these.
+            if name in KiCADInterface._BOARD_PATH_COMMANDS:
+                cache[name].add("boardPath")
         return cache[name]
 
     return lookup

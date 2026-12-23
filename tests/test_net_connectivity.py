@@ -506,7 +506,8 @@ class TestListFloatingLabelsIntegration:
                 from kicad_interface import KiCADInterface
 
                 iface = KiCADInterface.__new__(KiCADInterface)
-            result = iface._handle_list_schematic_nets({"schematicPath": str(sch_path)})
+            # KiCad's netlist leaves out a label without pins; the tracing fallback names it.
+            result = iface._trace_schematic_nets({"schematicPath": str(sch_path)})
 
         assert result["success"] is True
         assert result["count"] == 1

@@ -72,21 +72,30 @@ def _find_native_router() -> Optional[str]:
     return None
 
 
+def _is_configured_router(path: str) -> bool:
+    """Whether *path* is the jar or program that the server's own setup names."""
+    for known in (DEFAULT_FREEROUTING_JAR, _find_native_router()):
+        if known and os.path.realpath(path) == os.path.realpath(os.path.expanduser(known)):
+            return True
+    return False
+
+
 def _choose_router(requested: Optional[str]) -> str:
     """Path of the Freerouting to run: a jar or a native program.
 
-    What the caller names wins, then FREEROUTING_JAR when that file exists, then
-    FREEROUTING_CLI, then a jar at the default place, then a native program that is
-    installed. When there is none, the default jar path comes back for the error text.
+    FREEROUTING_JAR when that file exists, then FREEROUTING_CLI, then a jar at the
+    default place, then a native program that is installed. When there is none, the
+    default jar path comes back for the error text. The caller may pick one of these,
+    but no other file: a jar is a program too, and a tool call must not choose what
+    the server runs.
     """
     if requested:
         path = os.path.expanduser(str(requested))
-        installed = _find_native_router()
-        # A tool call may name a jar, but never make the server run another program.
-        if _is_native_router(path) and not (installed and os.path.samefile(path, installed)):
+        if not _is_configured_router(path):
             raise ValueError(
-                f"{path} is not a jar and not the installed Freerouting program. A native "
-                "program is taken only from FREEROUTING_CLI, PATH or ~/.local/bin."
+                f"{path} is not a configured Freerouting. Set FREEROUTING_JAR or "
+                "FREEROUTING_CLI in the server's environment, or put the jar at "
+                "~/.kicad-mcp/freerouting.jar, and leave freeroutingJar out."
             )
         return path
     jar_named = bool(os.environ.get("FREEROUTING_JAR"))

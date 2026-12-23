@@ -202,7 +202,7 @@ class TestAddSchematicWireSnapReport:
         result = self.iface._handle_add_schematic_wire(
             {
                 "schematicPath": str(self.path),
-                "waypoints": [[100.2, 96.0], [110.0, 96.0], [110.0, 104.0], [100.1, 103.7]],
+                "waypoints": [[100.2, 96.0], [110.0, 96.0], [110.0, 103.7], [100.1, 103.7]],
             }
         )
         assert result["success"] is True

@@ -380,8 +380,8 @@ class WireNets:
                 name = names[0]
                 request.keep_name = True
         else:
-            for net, names in real.items():
-                if name not in names:
+            for net, known in real.items():
+                if name not in known:
                     request.refused = (
                         f"net {net} is there already with {_words(sheet.nets[net])}; "
                         f'joining it to "{name}" would merge two named nets. '

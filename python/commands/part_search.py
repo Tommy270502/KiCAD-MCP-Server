@@ -644,12 +644,12 @@ class PartSearch:
         if not found:
             lines[0] = f"no alternative ({what}) for:"
         for p in found[:limit]:
-            other = price_at(p, quantity)
+            other_price = price_at(p, quantity)
             saving = []
             if fee(part) and not fee(p):
                 saving.append(f"saves the {EXTENDED_FEE_USD:g} USD fee")
-            if price and other is not None and other < price * 0.995:
-                saving.append(f"{100 * (1 - other / price):.0f}% cheaper")
+            if price and other_price is not None and other_price < price * 0.995:
+                saving.append(f"{100 * (1 - other_price / price):.0f}% cheaper")
             lines.append(part_line(p, quantity, ", ".join(saving)))
         if len(found) > limit:
             lines.append(f"{len(found) - limit} more, ranked lower: raise limit to see them")

@@ -6,6 +6,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KiCADMcpServer } from "../src/server.js";
 
+// These tests read fields, so they ask for JSON instead of the short text replies.
+process.env.KICAD_MCP_JSON_REPLIES = "1";
+
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "python", "kicad_interface.py");
 const clients: Client[] = [];
 

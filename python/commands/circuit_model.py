@@ -389,7 +389,7 @@ class _Reader:
             for i, item in enumerate(tree):
                 if isinstance(item, list) and item and item[0] == "lib_symbols":
                     tree[i] = item + [parse(_PROBE_SYMBOL)]
-            (folder / files[path]).write_text(write(tree), encoding="utf-8")
+            (folder / files[path]).write_bytes(write(tree).encode("utf-8"))
         return folder / files[root]
 
     def _sheet(self, sheet: List[Any], path: Path, files: Dict[Path, str]) -> List[Any]:

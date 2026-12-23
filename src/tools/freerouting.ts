@@ -27,7 +27,7 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
         .string()
         .optional()
         .describe(
-          "Path to freerouting.jar. A native program is taken only from the places below. Default: FREEROUTING_JAR, FREEROUTING_CLI, ~/.kicad-mcp/freerouting.jar, then freerouting on PATH or in ~/.local/bin",
+          "Rarely needed. Picks one of the configured Freerouting installs; any other path is refused. Searched: FREEROUTING_JAR, FREEROUTING_CLI, ~/.kicad-mcp/freerouting.jar, then freerouting on PATH or in ~/.local/bin",
         ),
       maxPasses: z
         .number()
@@ -175,7 +175,7 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
     "check_freerouting",
     "Say in one line which Freerouting autoroute will use, or what is missing.",
     {
-      freeroutingJar: z.string().optional().describe("Path to the jar to check"),
+      freeroutingJar: z.string().optional().describe("One of the configured installs to check"),
     },
     async (args: any) => {
       const result = await callKicadScript("check_freerouting", args);

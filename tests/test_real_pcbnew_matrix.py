@@ -197,45 +197,87 @@ def test_without_a_courtyard_only_the_body_counts() -> None:
     assert [o["estimated"] for o in found.values()] == [True]
 
 
-def test_suggest_placement_predicts_pads_and_courtyard_as_kicad_turns_them() -> None:
-    """#607: the optimizer's rotated pad and courtyard positions match KiCad's."""
-    import pcbnew
-    from commands.component import ComponentCommands
-
+def _placement_board(pcbnew):
+    """40 x 30 mm board with U1, R1 and C1 piled up in one corner."""
     board = pcbnew.BOARD()
-    net = pcbnew.NETINFO_ITEM(board, "N1")
-    board.Add(net)
-    # Courtyard centred 1 mm right of the anchor, so its offset turns too.
-    fp = _courtyard_footprint(pcbnew, board, "R1", [(-0.5, -0.5, 2.5, 0.5)], (20, 20))
-    pad = pcbnew.PAD(fp)
-    pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
-    pad.SetLayerSet(pad.SMDMask())
-    pad.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(0.8), pcbnew.FromMM(0.95)))
-    pad.SetNumber("2")
-    pad.SetNet(net)
-    fp.Add(pad)
-    pad.SetFPRelativePosition(pcbnew.VECTOR2I(pcbnew.FromMM(0.825), 0))
+    nets = {}
+    for name in ("GND", "VCC", "SIG"):
+        nets[name] = pcbnew.NETINFO_ITEM(board, name)
+        board.Add(nets[name])
+    corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        edge = pcbnew.PCB_SHAPE(board, pcbnew.SHAPE_T_SEGMENT)
+        edge.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(a[0]), pcbnew.FromMM(a[1])))
+        edge.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(b[0]), pcbnew.FromMM(b[1])))
+        edge.SetLayer(pcbnew.Edge_Cuts)
+        board.Add(edge)
+    parts = {
+        "U1": ((-3, -3, 3, 3), [("1", "VCC", -2, -2), ("2", "GND", -2, 2), ("3", "SIG", 2, 0)]),
+        "R1": ((-1.5, -0.8, 1.5, 0.8), [("1", "SIG", -0.8, 0), ("2", "GND", 0.8, 0)]),
+        # Courtyard centred 1 mm right of the anchor, so its offset turns too.
+        "C1": ((-0.5, -0.8, 2.5, 0.8), [("1", "VCC", 0.2, 0), ("2", "GND", 1.8, 0)]),
+    }
+    for ref, (court, pads) in parts.items():
+        fp = _courtyard_footprint(pcbnew, board, ref, [court], (5, 5))
+        for number, net, x, y in pads:
+            pad = pcbnew.PAD(fp)
+            pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            pad.SetLayerSet(pad.SMDMask())
+            pad.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(0.8), pcbnew.FromMM(0.9)))
+            pad.SetNumber(number)
+            pad.SetNet(nets[net])
+            fp.Add(pad)
+            pad.SetFPRelativePosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+    return board
 
-    # Start from a turned part, so the local frame is derived at 90 degrees.
-    fp.SetOrientationDegrees(90)
+
+def test_layout_model_turns_pads_and_courtyards_as_kicad_does() -> None:
+    """#607: pad and courtyard positions of a turned part match KiCad's."""
+    import pcbnew
+    from commands.board_layout import LayoutBoard
+
+    board = _placement_board(pcbnew)
+    fp = next(f for f in board.GetFootprints() if f.GetReference() == "C1")
+    fp.SetOrientationDegrees(90)  # start from a turned part
     fp.BuildCourtyardCaches()
-    commands = ComponentCommands(board=board)
-    node = commands._opt_make_node(fp, False)
-    ((_, lx, ly),) = node["pads"]
-
-    for angle in (0, 90, 180, 270):
-        commands._opt_apply_angle(node, angle)
+    part = next(p for p in LayoutBoard(board).parts.values() if p.ref == "C1")
+    pad = fp.FindPadByNumber("2")
+    for angle in (0, 90, 180, 270, 45):
         fp.SetOrientationDegrees(angle)
         fp.BuildCourtyardCaches()
-        anchor = fp.GetPosition()
-        pad_at = pad.GetPosition()
-        kicad_pad = (pcbnew.ToMM(pad_at.x - anchor.x), pcbnew.ToMM(pad_at.y - anchor.y))
-        assert commands._opt_rot(lx, ly, angle) == pytest.approx(kicad_pad, abs=1e-6), angle
+        anchor, at = fp.GetPosition(), pad.GetPosition()
+        real = (pcbnew.ToMM(at.x - anchor.x), pcbnew.ToMM(at.y - anchor.y))
+        mine = next((x, y) for p, x, y, _, _ in part.pads_at(angle) if p.number == "2")
+        assert mine == pytest.approx(real, abs=2e-3), angle
+        box = fp.GetCourtyard(pcbnew.F_CrtYd).BBox()
+        x1, y1, x2, y2 = part.court_box(angle)
+        kicad = [box.GetLeft() - anchor.x, box.GetTop() - anchor.y]
+        kicad += [box.GetRight() - anchor.x, box.GetBottom() - anchor.y]
+        assert (x1, y1, x2, y2) == pytest.approx([pcbnew.ToMM(v) for v in kicad], abs=0.06), angle
 
-        x1, y1, x2, y2 = commands._footprint_courtyard_bbox(fp, None)
-        kicad_centre = ((x1 + x2) / 2 - 20, (y1 + y2) / 2 - 20)
-        assert (node["cox"], node["coy"]) == pytest.approx(kicad_centre, abs=1e-6), angle
-        assert (node["hw"], node["hh"]) == pytest.approx(((x2 - x1) / 2, (y2 - y1) / 2)), angle
+
+def test_suggest_placement_is_legal_repeatable_and_previews() -> None:
+    import pcbnew
+    from commands.board_layout import LayoutBoard
+    from commands.component import ComponentCommands
+
+    board = _placement_board(pcbnew)
+    commands = ComponentCommands(board=board)
+    assert LayoutBoard(board).overlaps()
+    first = commands.suggest_placement({})
+    assert first["success"] is True, first
+    assert all(pcbnew.ToMM(f.GetPosition().x) == 5 for f in board.GetFootprints())
+    assert commands.suggest_placement({})["proposals"] == first["proposals"]
+
+    done = commands.suggest_placement({"apply": True, "locked": ["U1"], "bounds": None})
+    assert done["success"] is True and "U1" not in done["proposals"], done
+    after = LayoutBoard(board)
+    assert after.overlaps() == []
+    for part in after.parts.values():
+        if part.ref != "U1":
+            x1, y1, x2, y2 = part.court_box()
+            assert part.x + x1 >= 0 and part.y + y1 >= 0
+            assert part.x + x2 <= 40 and part.y + y2 <= 30
 
 
 def _add_segment(board, layer, start_mm, end_mm, width_mm=0.25):

@@ -63,7 +63,7 @@ class Pin(NamedTuple):
 
 
 class Symbol(NamedTuple):
-    index: int
+    index: int  # type: ignore[assignment]  # hides tuple.index, which nothing uses here
     item: int
     reference: str
     references: Tuple[str, ...]  # one per use of the sheet

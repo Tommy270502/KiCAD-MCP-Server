@@ -4,6 +4,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### Security
+
+- **`freeroutingJar` no longer runs any file a tool call names.** `autoroute` and
+  `check_freerouting` accept only the install from `FREEROUTING_JAR`,
+  `FREEROUTING_CLI`, `~/.kicad-mcp/freerouting.jar`, PATH or `~/.local/bin`. To use
+  a jar elsewhere, set `FREEROUTING_JAR`.
+
 ### New Features
 
 - **Schematics are wired by pin names.** New: `wire_nets` (finds the way, draws

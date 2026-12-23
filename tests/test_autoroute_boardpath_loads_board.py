@@ -171,8 +171,8 @@ def test_without_boardpath_and_for_other_commands_nothing_changes(boards) -> Non
     out = iface.handle_command("autoroute", {})
     assert out["success"] and iface.loaded_paths == [] and iface.board is loaded
     other = MagicMock(return_value={"success": True})
-    iface.command_routes["get_board_info"] = other
-    out = iface.handle_command("get_board_info", {"boardPath": str(b)})
+    iface.command_routes["get_layer_list"] = other
+    out = iface.handle_command("get_layer_list", {"boardPath": str(b)})
     assert out["success"] and iface.loaded_paths == [] and iface.board is loaded
     other.assert_called_once()
 

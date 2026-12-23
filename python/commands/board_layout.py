@@ -36,7 +36,8 @@ _CONNECTOR_LIB = re.compile(r"connector|jumper|terminalblock|pinheader|pinsocket
 
 def rotate(x: float, y: float, degrees: float) -> Point:
     """A point turned about the origin the way KiCad turns a footprint."""
-    quarter = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}.get(degrees % 360)
+    quarters: Dict[float, Point] = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}
+    quarter = quarters.get(degrees % 360)
     if quarter:
         c, s = quarter
     else:
@@ -581,9 +582,9 @@ class LayoutBoard:
         shapes = {k: self._placed_courts(self.parts[k]) for k in keys}
         boxes = {}
         for k in keys:
-            p = self.parts[k]
-            x1, y1, x2, y2 = p.court_box()
-            boxes[k] = (p.x + x1, p.y + y1, p.x + x2, p.y + y2)
+            part = self.parts[k]
+            x1, y1, x2, y2 = part.court_box()
+            boxes[k] = (part.x + x1, part.y + y1, part.x + x2, part.y + y2)
         out = []
         for i, a in enumerate(keys):
             for b in keys[i + 1 :]:

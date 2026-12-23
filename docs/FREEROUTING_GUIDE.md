@@ -33,8 +33,10 @@ curl -L -o ~/.kicad-mcp/freerouting.jar \
 
 The default location is `~/.kicad-mcp/freerouting.jar`. You can override this with:
 
-- The `freeroutingJar` parameter on any tool call
 - The `FREEROUTING_JAR` environment variable
+
+The `freeroutingJar` parameter of a tool call cannot name another file. It only picks one of the
+configured installs.
 
 ### Java Runtime (Option A -- Direct Execution)
 
@@ -87,7 +89,7 @@ Verify that prerequisites are installed before running the autorouter.
 **Parameters:**
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `freeroutingJar` | string | No | Path to freerouting.jar to check |
+| `freeroutingJar` | string | No | Configured install to check |
 
 **Returns:** Java availability, version, Docker status, JAR location
 
@@ -105,7 +107,7 @@ Run the full autorouting workflow (export DSN, route, import SES).
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `boardPath` | string | No | Current board | Path to .kicad_pcb file |
-| `freeroutingJar` | string | No | ~/.kicad-mcp/freerouting.jar | Path to freerouting.jar |
+| `freeroutingJar` | string | No | ~/.kicad-mcp/freerouting.jar | Configured install to use; other paths are refused |
 | `maxPasses` | number | No | 20 | Maximum routing passes |
 | `timeout` | number | No | 300 | Seconds to wait for Freerouting. It is killed after that, and nothing it routed is kept |
 | `jobTimeout` | number | No | `timeout` minus 10 % (60–120 s); none when `timeout` < 120 s | Seconds Freerouting may route before it stops by itself and writes what it has (`--router.job_timeout`). Needs Freerouting 2.4 or later (older versions stop but write no session file). `0` passes no budget |

@@ -842,16 +842,11 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         .describe(
           "If true, move + rotate components to the proposed positions. Default false (dry run — board untouched).",
         ),
-      iterations: z.number().optional().describe("No effect any more, accepted for old calls"),
-      grid_mm: z.number().optional().describe("No effect any more, accepted for old calls"),
       margin_mm: z
         .number()
         .optional()
         .describe("Gap between courtyards (default 0.3; 0 when the parts do not fit otherwise)."),
       rotate: z.boolean().optional().describe("Turn parts (default true)."),
-      spread: z.boolean().optional().describe("No effect any more, accepted for old calls"),
-      align: z.boolean().optional().describe("No effect any more, accepted for old calls"),
-      align_tol_mm: z.number().optional().describe("No effect any more, accepted for old calls"),
       rotation_steps: z
         .array(z.number())
         .optional()
@@ -861,10 +856,6 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
         .optional()
         .describe("Nets to keep short, by name (default: none weighted extra)."),
       power_weight: z.number().optional().describe("Weight of power_nets (default 3)."),
-      decoupling_boost: z
-        .number()
-        .optional()
-        .describe("No effect any more, accepted for old calls"),
       bounds: z
         .object({
           x1: z.number(),

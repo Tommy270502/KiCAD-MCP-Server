@@ -99,7 +99,8 @@ class Placer:
                     grow = np.maximum(X + cx - x2, 0) + np.maximum(x1 - X - cx, 0)
                     grow = grow + np.maximum(Y + cy - y2, 0) + np.maximum(y1 - Y - cy, 0)
                     best = grow if best is None else np.minimum(best, grow)
-                total = total + self.net_weight(net) * best
+                if best is not None:
+                    total = total + self.net_weight(net) * best
             return total
 
         return price

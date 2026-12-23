@@ -347,6 +347,8 @@ def test_import_eagle_project_over_an_open_schematic(project, existing, eagle_sc
 
 # Tools that are not read-only but never write a .kicad_sch.
 _NOT_SCHEMATIC_WRITERS = {
+    "place_parts": "writes the board",
+    "setup_board": "writes the board and the .kicad_pro; no schematic",
     "sync_schematic_to_board": "writes the board",
     "create_board_from_schematic": "writes the board",
     "create_variant": "writes only the .kicad_pro variant registry",

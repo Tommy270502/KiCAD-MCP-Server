@@ -9,6 +9,9 @@ import { KiCADMcpServer } from "../src/server.js";
 import { directToolNames, getDistinctToolNames, toolCategories } from "../src/tools/registry.js";
 import { parseToolboxSetting, resolveToolbox, TOOLBOXES_ENV } from "../src/tools/toolboxes.js";
 
+// These tests read fields, so they ask for JSON instead of the short text replies.
+process.env.KICAD_MCP_JSON_REPLIES = "1";
+
 // Toolboxes (src/tools/toolboxes.ts) decide which registered tools a client
 // sees. These tests drive the real KiCADMcpServer through an in-memory MCP
 // client, so what they check is what a client receives: tools/list,

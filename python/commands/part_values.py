@@ -339,7 +339,7 @@ def _known_package(flat: str, full: str) -> str:
     m = re.match(r"^(?:D-)?(MINIMELF|LL-?34)$", flat)
     if m:
         return "SOD-80"
-    for pattern, new in (
+    for pattern, case in (
         (r"^(D-)?SMA(-|$)|^DO-?214AC", "SMA"),
         (r"^(D-)?SMB(-|$)|^DO-?214AA", "SMB"),
         (r"^(D-)?SMC(-|$)|^DO-?214AB", "SMC"),
@@ -348,7 +348,7 @@ def _known_package(flat: str, full: str) -> str:
         (r"^(D-)?SMF(-|$)", "SMF"),
     ):
         if re.match(pattern, flat):
-            return new
+            return case
     m = re.match(r"^(TO-?252|DPAK|TO-?263|D2PAK)(?:-(\d))?", flat)
     if m:
         base = "TO-252" if "252" in m[1] or m[1] == "DPAK" else "TO-263"

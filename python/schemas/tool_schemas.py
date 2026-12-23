@@ -1292,19 +1292,11 @@ COMPONENT_TOOLS = [
         "name": "suggest_placement",
         "title": "Suggest Placement",
         "description": (
-            "Propose an optimized PCB footprint placement that shortens net "
-            "length, orients parts toward their partners, and removes courtyard "
-            "overlaps — the heuristic an engineer does by eye against the "
-            "ratsnest. Force-directed clustering pulls connected parts together "
-            "(a converter's feedback divider and decoupling caps end up hugging "
-            "its IC), power/high-current nets are weighted to stay short & "
-            "direct, and each part is rotated (0/90/180/270) to face its "
-            "neighbours so airwires stop crossing. PCB ONLY — it does not touch "
-            "the schematic. DRY RUN by default: returns proposals "
-            "{ref:[x,y,rot]} plus a score (HPWL before/after, overlap counts) "
-            "WITHOUT modifying the board. Validate proposals via "
-            "check_courtyard_overlaps(positions=proposals), then re-run with "
-            "apply=true (or move_component per ref) before autoroute."
+            "First placement of a board from its netlist: capacitors at their "
+            "supply pins, feedback and boot parts at the converter, connectors "
+            "and antennas at the edge, no overlaps, inside the outline. Preview "
+            "by default; apply=true writes and saves. Needs an outline "
+            "(setup_board). Locked parts stay."
         ),
         "inputSchema": {
             "type": "object",
@@ -1334,16 +1326,6 @@ COMPONENT_TOOLS = [
                     ),
                     "default": False,
                 },
-                "iterations": {
-                    "type": "integer",
-                    "description": "Force-directed relaxation passes (default 200).",
-                    "default": 200,
-                },
-                "grid_mm": {
-                    "type": "number",
-                    "description": "Snap proposed positions to this grid (default 0.5).",
-                    "default": 0.5,
-                },
                 "margin_mm": {
                     "type": "number",
                     "description": ("Extra keepout enforced between courtyards (default 0.3)."),
@@ -1356,37 +1338,6 @@ COMPONENT_TOOLS = [
                         "keep every part's current orientation."
                     ),
                     "default": True,
-                },
-                "spread": {
-                    "type": "boolean",
-                    "description": (
-                        "Enable density spreading (default true). The springs "
-                        "pack parts into a blob denser than they physically fit; "
-                        "spreading diffuses them across free board area so the "
-                        "result is legal (few/zero courtyard overlaps) instead "
-                        "of over-packed. Leave on for whole-board runs."
-                    ),
-                    "default": True,
-                },
-                "align": {
-                    "type": "boolean",
-                    "description": (
-                        "Tidy the result into rows/columns (default true). Snaps "
-                        "near-collinear part centers onto shared row (Y) and "
-                        "column (X) lines so passives line up cleanly with their "
-                        "centers aligned — like KiCad's Align Centers + "
-                        "Distribute — instead of organic offsets. Disable for a "
-                        "pure shortest-wire layout."
-                    ),
-                    "default": True,
-                },
-                "align_tol_mm": {
-                    "type": "number",
-                    "description": (
-                        "Max center spacing (mm) for parts to be pulled onto the "
-                        "same row/column line during align (default 1.5)."
-                    ),
-                    "default": 1.5,
                 },
                 "rotation_steps": {
                     "type": "array",
@@ -1410,14 +1361,6 @@ COMPONENT_TOOLS = [
                     "type": "number",
                     "description": "Pull multiplier for power nets (default 3.0).",
                     "default": 3.0,
-                },
-                "decoupling_boost": {
-                    "type": "number",
-                    "description": (
-                        "Extra pull for 2-pin-passive <-> multi-pin-IC links so "
-                        "caps / feedback parts hug their IC (default 2.0)."
-                    ),
-                    "default": 2.0,
                 },
                 "bounds": {
                     "type": "object",

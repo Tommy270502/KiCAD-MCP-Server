@@ -138,3 +138,16 @@ except ImportError:
 
     skip_mod.Schematic = _FakeSchematic  # type: ignore[attr-defined]
     sys.modules["skip"] = skip_mod
+
+
+@pytest.fixture(autouse=True)
+def _any_router_path(request, monkeypatch):
+    """Let tests name a fake Freerouting jar; the real rule accepts configured ones only.
+
+    Tests of that rule carry the marker ``router_path_rule``.
+    """
+    if request.node.get_closest_marker("router_path_rule"):
+        return
+    from commands import freerouting
+
+    monkeypatch.setattr(freerouting, "_is_configured_router", lambda path: True)
